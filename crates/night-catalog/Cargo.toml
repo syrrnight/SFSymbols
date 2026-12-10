@@ -1,0 +1,19 @@
+[package]
+name = "night-catalog"
+version.workspace = true
+edition.workspace = true
+description = "SFSymbols desktop catalog and local MCP server"
+
+[[bin]]
+name = "sfsymbols"
+path = "src/main.rs"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:serde"]
+
+[dependencies]
+night-icons = { path = "../night-icons" }
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "persistence", "x11", "wayland"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"

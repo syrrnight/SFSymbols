@@ -1,0 +1,8 @@
+[package]
+name = "night-icons"
+version.workspace = true
+edition.workspace = true
+description = "Native outline decoding, layer rendering and motion"
+[dependencies]
+miniz_oxide = "0.8"
+tiny-skia = "0.11"
