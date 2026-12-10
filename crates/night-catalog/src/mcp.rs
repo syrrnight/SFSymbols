@@ -1,4 +1,4 @@
-use night_icons::{Catalog, Icon, Style, CATEGORIES};
+use night_icons::{categories, Catalog, Icon, Style};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 fn metadata(i: &Icon) -> Value {
@@ -17,7 +17,7 @@ fn call(c: &Catalog, p: &Value) -> Value {
             let q = a["query"].as_str().unwrap_or("");
             let cat = a["category"]
                 .as_str()
-                .and_then(|n| CATEGORIES.lines().position(|v| v == n))
+                .and_then(|n| categories().lines().position(|v| v == n))
                 .unwrap_or(0);
             let limit = a["limit"].as_u64().unwrap_or(30).clamp(1, 500) as usize;
             content(
@@ -39,7 +39,7 @@ fn call(c: &Catalog, p: &Value) -> Value {
             }
         }
         Some("list_categories") => content(
-            json!({"categories":CATEGORIES.lines().collect::<Vec<_>>()}),
+            json!({"categories":categories().lines().collect::<Vec<_>>()}),
             false,
         ),
         _ => content(json!({"error":"Unknown tool"}), true),

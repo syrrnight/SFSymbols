@@ -3,7 +3,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 use night_icons::{
-    Catalog, Direction, Effect, Glyph, LayerMode, Mode, Motion, Scale, Style, Weight, CATEGORIES,
+    categories, Catalog, Direction, Effect, Glyph, LayerMode, Mode, Motion, Scale, Style, Weight,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,17 +14,15 @@ use std::{
 #[serde(default)]
 struct Prefs {
     favorites: HashSet<String>,
-    dark: bool,
     tile: f32,
-    macos_controls: bool,
+    native_window_controls: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             favorites: HashSet::new(),
-            dark: false,
             tile: 112.,
-            macos_controls: false,
+            native_window_controls: true,
         }
     }
 }
@@ -83,10 +81,11 @@ fn rest() -> Motion {
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let prefs: Prefs = cc
+        let mut prefs: Prefs = cc
             .storage
             .and_then(|s| eframe::get_value(s, "night-prefs-v2"))
             .unwrap_or_default();
+        prefs.tile = prefs.tile.clamp(104., 168.);
         let catalog = Catalog::new();
         let find = |name: &str| {
             catalog
@@ -125,66 +124,32 @@ impl App {
         a
     }
     fn theme(&mut self, ctx: &egui::Context) {
-        let dark = self.prefs.dark;
         let mut s = (*ctx.style()).clone();
         s.spacing.item_spacing = Vec2::new(10., 10.);
         s.spacing.button_padding = Vec2::new(12., 8.);
-        s.visuals = if dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
+        s.visuals = egui::Visuals::dark();
         let v = &mut s.visuals;
-        v.panel_fill = if dark {
-            Color32::from_rgb(26, 26, 29)
-        } else {
-            Color32::from_rgb(250, 250, 252)
-        };
-        v.window_fill = if dark {
-            Color32::from_rgb(35, 35, 39)
-        } else {
-            Color32::WHITE
-        };
-        v.extreme_bg_color = if dark {
-            Color32::from_rgb(22, 22, 25)
-        } else {
-            Color32::from_rgb(242, 242, 247)
-        };
-        v.widgets.inactive.bg_fill = if dark {
-            Color32::from_rgb(39, 39, 43)
-        } else {
-            Color32::from_rgb(239, 239, 244)
-        };
-        v.widgets.hovered.bg_fill = if dark {
-            Color32::from_rgb(53, 53, 59)
-        } else {
-            Color32::from_rgb(225, 225, 233)
-        };
-        v.selection.bg_fill = if dark {
-            Color32::from_rgb(27, 76, 134)
-        } else {
-            Color32::from_rgb(193, 222, 255)
-        };
+        v.override_text_color = Some(Color32::from_rgb(232, 232, 238));
+        v.panel_fill = Color32::from_rgb(17, 18, 22);
+        v.window_fill = Color32::from_rgb(27, 28, 33);
+        v.extreme_bg_color = Color32::from_rgb(12, 13, 16);
+        v.faint_bg_color = Color32::from_rgb(22, 23, 28);
+        v.code_bg_color = Color32::from_rgb(20, 21, 26);
+        v.hyperlink_color = Color32::from_rgb(41, 151, 255);
+        v.widgets.inactive.bg_fill = Color32::from_rgb(31, 32, 38);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(43, 45, 52);
+        v.widgets.active.bg_fill = Color32::from_rgb(10, 132, 255);
+        v.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(58, 60, 68);
+        v.selection.bg_fill = Color32::from_rgb(25, 61, 98);
         v.selection.stroke = Stroke::new(1_f32, Color32::from_rgb(10, 132, 255));
-        v.widgets.noninteractive.bg_stroke = Stroke::new(
-            1_f32,
-            if dark {
-                Color32::from_rgb(52, 52, 57)
-            } else {
-                Color32::from_rgb(221, 221, 226)
-            },
-        );
-        v.window_corner_radius = egui::CornerRadius::same(12);
-        v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(8);
-        v.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
-        v.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
-        v.widgets.active.corner_radius = egui::CornerRadius::same(8);
-        v.widgets.open.corner_radius = egui::CornerRadius::same(8);
-        self.style.tint = if dark {
-            [242, 242, 247, 255]
-        } else {
-            [35, 35, 40, 255]
-        };
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, Color32::from_rgb(48, 50, 57));
+        v.window_corner_radius = egui::CornerRadius::same(14);
+        v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(9);
+        v.widgets.inactive.corner_radius = egui::CornerRadius::same(9);
+        v.widgets.hovered.corner_radius = egui::CornerRadius::same(9);
+        v.widgets.active.corner_radius = egui::CornerRadius::same(9);
+        v.widgets.open.corner_radius = egui::CornerRadius::same(9);
+        self.style.tint = [242, 242, 247, 255];
         ctx.set_style(s);
         self.cache.clear();
     }
@@ -247,43 +212,36 @@ impl App {
         self.live.push(t);
     }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(5.);
+        ui.add_space(6.);
         ui.horizontal(|ui| {
-            if self.prefs.macos_controls {
-                Self::window_button(
-                    ui,
-                    "Close",
-                    Color32::from_rgb(255, 95, 87),
-                    "×",
-                    egui::ViewportCommand::Close,
-                );
-                Self::window_button(
-                    ui,
-                    "Minimize",
-                    Color32::from_rgb(254, 188, 46),
-                    "−",
-                    egui::ViewportCommand::Minimized(true),
-                );
+            ui.add_space(4.);
+            if !self.prefs.native_window_controls {
+                Self::window_button(ui, "Close", "×", egui::ViewportCommand::Close);
+                Self::window_button(ui, "Minimize", "−", egui::ViewportCommand::Minimized(true));
                 let maximized = ui
                     .ctx()
                     .input(|input| input.viewport().maximized.unwrap_or(false));
                 Self::window_button(
                     ui,
-                    "Zoom",
-                    Color32::from_rgb(40, 200, 64),
-                    if maximized { "−" } else { "+" },
+                    if maximized { "Restore" } else { "Zoom" },
+                    if maximized { "❐" } else { "□" },
                     egui::ViewportCommand::Maximized(!maximized),
                 );
-                ui.add_space(5.);
+                ui.add_space(4.);
             }
             let title = ui.add(
-                egui::Label::new(RichText::new("SFSymbols").size(21.).strong())
-                    .sense(Sense::click_and_drag()),
+                egui::Label::new(RichText::new("SFSymbols").size(19.).strong()).sense(
+                    if self.prefs.native_window_controls {
+                        Sense::hover()
+                    } else {
+                        Sense::click_and_drag()
+                    },
+                ),
             );
             if title.drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            ui.separator();
+            ui.add_space(12.);
             ui.selectable_value(&mut self.page, Page::Library, "Library");
             ui.selectable_value(&mut self.page, Page::Showcase, "Animation Studio");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -291,35 +249,21 @@ impl App {
                 ui.weak(format!("{} symbols", self.catalog.icons.len()));
             });
         });
-        ui.add_space(5.);
+        ui.add_space(6.);
     }
-    fn window_button(
-        ui: &mut egui::Ui,
-        label: &str,
-        color: Color32,
-        symbol: &str,
-        command: egui::ViewportCommand,
-    ) {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(14.), Sense::click());
-        ui.painter().circle_filled(rect.center(), 6.5, color);
-        if response.hovered() {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                symbol,
-                FontId::proportional(10.),
-                Color32::from_rgb(80, 45, 40),
-            );
-        }
-        if response.clicked() {
+    fn window_button(ui: &mut egui::Ui, label: &str, glyph: &str, command: egui::ViewportCommand) {
+        if ui
+            .add_sized(Vec2::splat(26.), egui::Button::new(glyph))
+            .on_hover_text(label)
+            .clicked()
+        {
             ui.ctx().send_viewport_cmd(command);
         }
-        response.on_hover_text(label);
     }
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.);
         ui.label(
-            RichText::new("LIBRARY")
+            RichText::new("Browse")
                 .small()
                 .strong()
                 .color(Color32::GRAY),
@@ -347,12 +291,12 @@ impl App {
         }
         ui.add_space(12.);
         ui.label(
-            RichText::new("CATEGORIES")
+            RichText::new("Categories")
                 .small()
                 .strong()
                 .color(Color32::GRAY),
         );
-        for (i, n) in CATEGORIES.lines().enumerate().skip(1) {
+        for (i, n) in categories().lines().enumerate().skip(1) {
             if ui
                 .selectable_label(!self.only_favorites && self.category == i, n)
                 .clicked()
@@ -497,40 +441,20 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(28.);
-            ui.heading("Settings");
-            ui.label(RichText::new("SFSymbols").size(17.).strong());
-            ui.add_space(14.);
-
-            ui.group(|ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Appearance").strong());
-                ui.add_space(4.);
-                let mut appearance_changed = false;
-                ui.horizontal(|ui| {
-                    appearance_changed |= ui
-                        .selectable_value(&mut self.prefs.dark, false, "Light")
-                        .changed();
-                    appearance_changed |= ui
-                        .selectable_value(&mut self.prefs.dark, true, "Dark")
-                        .changed();
-                });
-                if appearance_changed {
-                    self.theme(ui.ctx());
-                }
-                ui.weak("Choose the look used across the symbol library.");
-            });
+            ui.label(RichText::new("Settings").size(28.).strong());
+            ui.label(RichText::new("SFSymbols").size(16.).color(Color32::GRAY));
+            ui.add_space(18.);
 
             ui.add_space(10.);
             ui.group(|ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Window").strong());
-                ui.add_space(4.);
-                let changed = ui.checkbox(
-                    &mut self.prefs.macos_controls,
-                    "Use macOS-style window controls",
+                ui.label(RichText::new("Window controls").strong());
+                let response = ui.checkbox(
+                    &mut self.prefs.native_window_controls,
+                    "Use native window controls",
                 );
-                ui.weak("Meld the close, minimize, and zoom buttons into the title bar.");
-                if changed.changed() {
+                ui.weak("On macOS, native controls are the real close, minimize, and zoom buttons in the system title bar.");
+                if response.changed() {
                     ui.ctx().request_repaint();
                 }
             });
@@ -538,31 +462,37 @@ impl App {
             ui.add_space(10.);
             ui.group(|ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Local MCP connection").strong());
-                ui.weak("Runs on this device over stdio. It opens no network port.");
-                let executable = std::env::current_exe()
-                    .unwrap_or_default()
-                    .display()
-                    .to_string();
-                let mut config = serde_json::to_string_pretty(&serde_json::json!({
-                    "mcpServers": {
-                        "sfsymbols": {
-                            "command": executable,
-                            "args": ["--mcp"]
+                ui.label(RichText::new("MCP server").strong());
+                ui.weak("This installation starts as a local stdio server. It uses the app’s exact path and opens no network port.");
+                let config = std::env::current_exe().ok().map(|executable| {
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "mcpServers": {
+                            "sfsymbols": {
+                                "command": executable,
+                                "args": ["--mcp"]
+                            }
                         }
-                    }
-                }))
-                .unwrap_or_default();
+                    }))
+                    .unwrap_or_default()
+                });
                 ui.add_space(6.);
-                ui.add(
-                    egui::TextEdit::multiline(&mut config)
-                        .desired_rows(6)
-                        .code_editor()
-                        .interactive(false),
-                );
-                if ui.button("Copy MCP configuration").clicked() {
-                    ui.ctx().copy_text(config);
-                    self.notice = "Local MCP configuration copied".into();
+                if let Some(config) = config {
+                    let mut preview = config.clone();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut preview)
+                            .desired_rows(6)
+                            .code_editor()
+                            .interactive(false),
+                    );
+                    if ui.button("Copy MCP configuration").clicked() {
+                        ui.ctx().copy_text(config);
+                        self.notice = "MCP configuration copied".into();
+                    }
+                } else {
+                    ui.colored_label(
+                        Color32::from_rgb(255, 159, 10),
+                        "The app path is unavailable. Restart SFSymbols and try again.",
+                    );
                 }
             });
 
@@ -571,7 +501,7 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("About").strong());
                 ui.label(RichText::new("SFSymbols").size(18.).strong());
-                ui.weak("By night edition");
+                ui.weak("By night");
                 ui.weak("A local browser for SF Symbols and their animation data.");
             });
         });
@@ -677,34 +607,71 @@ impl App {
         }
     }
     fn library(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.);
-        ui.heading(if self.only_favorites {
+        ui.add_space(16.);
+        let title = if self.only_favorites {
             "Favorites"
         } else {
-            CATEGORIES
+            categories()
                 .lines()
                 .nth(self.category)
                 .unwrap_or("All Symbols")
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(25.).strong());
+            ui.weak(format!("{}", self.results.len()));
         });
-        ui.weak(format!("{} matches", self.results.len()));
+        ui.add_space(6.);
         ui.horizontal(|ui| {
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut self.query)
                         .hint_text("Search symbols by name or keyword")
-                        .desired_width((ui.available_width() - 84.).max(100.)),
+                        .desired_width((ui.available_width() - 84.).max(160.)),
                 )
                 .changed()
             {
                 self.refresh();
             }
-            if ui.button("Clear").clicked() {
+            if !self.query.is_empty() && ui.button("Clear search").clicked() {
                 self.query.clear();
                 self.refresh();
             }
         });
-        ui.add(egui::Slider::new(&mut self.prefs.tile, 88.0..=168.0).text("Grid size"));
+        ui.add(egui::Slider::new(&mut self.prefs.tile, 104.0..=168.0).text("Grid size"));
         ui.separator();
+        if self.results.is_empty() {
+            let (title, detail) = if self.only_favorites {
+                (
+                    "No favorites yet",
+                    "Add a symbol to Favorites to keep it close at hand.",
+                )
+            } else if self.query.is_empty() {
+                (
+                    "No symbols here",
+                    "Choose another category to keep browsing.",
+                )
+            } else {
+                ("No symbols found", "Try a different name or keyword.")
+            };
+            ui.vertical_centered(|ui| {
+                ui.add_space(72.);
+                ui.label(RichText::new(title).size(21.).strong());
+                ui.weak(detail);
+                ui.add_space(10.);
+                if self.only_favorites {
+                    if ui.button("Browse all symbols").clicked() {
+                        self.only_favorites = false;
+                        self.category = 0;
+                        self.page = Page::Library;
+                        self.refresh();
+                    }
+                } else if !self.query.is_empty() && ui.button("Clear search").clicked() {
+                    self.query.clear();
+                    self.refresh();
+                }
+            });
+            return;
+        }
         let width = ui.available_width();
         let gap = ui.spacing().item_spacing.x;
         let columns = ((width + gap) / (self.prefs.tile + gap)).floor().max(1.) as usize;
@@ -751,7 +718,7 @@ impl App {
                                 Pos2::new(r.center().x, r.bottom() - 13.),
                                 Align2::CENTER_CENTER,
                                 label,
-                                FontId::proportional(11.5),
+                                FontId::proportional(12.),
                                 ui.visuals().text_color(),
                             );
                             if self.prefs.favorites.contains(name) {
@@ -843,11 +810,10 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.live.clear();
-        if self.custom_titlebar_active != self.prefs.macos_controls {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
-                !self.prefs.macos_controls,
-            ));
-            self.custom_titlebar_active = self.prefs.macos_controls;
+        let custom_titlebar = !self.prefs.native_window_controls;
+        if self.custom_titlebar_active != custom_titlebar {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!custom_titlebar));
+            self.custom_titlebar_active = custom_titlebar;
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);

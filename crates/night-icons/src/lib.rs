@@ -8,8 +8,12 @@ use std::{
 };
 use tiny_skia::{BlendMode, FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 const PACK: &[u8] = include_bytes!("../data/outlines.bin");
-pub const CATEGORIES: &str = include_str!("../data/categories.txt");
-const COLORS: &str = include_str!("../data/colors.txt");
+const METADATA: &[u8] = include_bytes!("../data/metadata.bin");
+const CATEGORIES: usize = 0;
+const COLORS: usize = 1;
+const CATALOG: usize = 2;
+const ALIASES: usize = 3;
+const VARIANTS: usize = 4;
 #[derive(Clone, Debug)]
 pub struct Icon {
     pub name: &'static str,
@@ -28,7 +32,7 @@ impl Icon {
     pub fn category(&self) -> &'static str {
         self.categories
             .first()
-            .and_then(|&i| CATEGORIES.lines().nth(i))
+            .and_then(|&i| categories().lines().nth(i))
             .unwrap_or("All")
     }
 }
@@ -38,6 +42,31 @@ fn address(s: &str) -> Option<(usize, usize)> {
 }
 fn u32_at(b: &[u8], i: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize)
+}
+fn metadata_section(index: usize) -> Option<&'static str> {
+    if METADATA.get(..8)? != b"SFCAT001" {
+        return None;
+    }
+    let count = u32_at(METADATA, 8)?;
+    if index >= count {
+        return None;
+    }
+    let table: usize = 12;
+    let mut start = table.checked_add(count.checked_mul(4)?)?;
+    for section in 0..count {
+        let end = start.checked_add(u32_at(
+            METADATA,
+            table.checked_add(section.checked_mul(4)?)?,
+        )?)?;
+        if section == index {
+            return Some(std::str::from_utf8(METADATA.get(start..end)?).ok()?);
+        }
+        start = end;
+    }
+    None
+}
+pub fn categories() -> &'static str {
+    metadata_section(CATEGORIES).expect("bundled symbol categories are valid")
 }
 #[derive(Default)]
 struct Blocks {
@@ -57,7 +86,8 @@ impl Default for Catalog {
 }
 impl Catalog {
     pub fn new() -> Self {
-        let icons: Vec<_> = include_str!("../data/catalog.txt")
+        let icons: Vec<_> = metadata_section(CATALOG)
+            .expect("bundled symbol catalog is valid")
             .lines()
             .filter_map(|l| {
                 let f: Vec<_> = l.split('|').collect();
@@ -78,7 +108,8 @@ impl Catalog {
             })
             .collect();
         let names = icons.iter().enumerate().map(|(i, x)| (x.name, i)).collect();
-        let aliases = include_str!("../data/aliases.txt")
+        let aliases = metadata_section(ALIASES)
+            .expect("bundled symbol aliases are valid")
             .lines()
             .filter_map(|l| l.split_once('|'))
             .collect();
@@ -128,7 +159,8 @@ impl Catalog {
         out.into_iter().map(|(_, n)| n).collect()
     }
     pub fn variants(&self, name: &str) -> Vec<&'static str> {
-        include_str!("../data/variants.txt")
+        metadata_section(VARIANTS)
+            .unwrap_or_default()
             .lines()
             .find_map(|l| {
                 let (a, b) = l.split_once('|')?;
@@ -511,7 +543,9 @@ pub struct Glyph {
     pub restricted: bool,
 }
 fn color(l: &Layer, s: Style) -> Option<[u8; 4]> {
-    let name = COLORS.lines().nth(l.color as usize).unwrap_or("tintColor");
+    let name = metadata_section(COLORS)
+        .and_then(|colors| colors.lines().nth(l.color as usize))
+        .unwrap_or("tintColor");
     if name == "hidden" || name == "erase" || (l.erase && s.mode == Mode::Monochrome) {
         return None;
     }
