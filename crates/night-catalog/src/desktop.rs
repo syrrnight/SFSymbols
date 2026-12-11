@@ -11,12 +11,56 @@ use std::{
     time::Instant,
 };
 const BLOOD_RED: Color32 = Color32::from_rgb(193, 18, 31);
+const ICE_ACCENT: Color32 = Color32::from_rgb(135, 220, 245);
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+enum Accent {
+    Ice,
+    BloodRed,
+}
+impl Default for Accent {
+    fn default() -> Self {
+        Self::Ice
+    }
+}
+impl Accent {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Ice => ICE_ACCENT,
+            Self::BloodRed => BLOOD_RED,
+        }
+    }
+    fn on_color(self) -> Color32 {
+        match self {
+            Self::Ice => Color32::from_rgb(12, 29, 36),
+            Self::BloodRed => Color32::WHITE,
+        }
+    }
+    fn hyperlink(self) -> Color32 {
+        match self {
+            Self::Ice => Color32::from_rgb(150, 231, 255),
+            Self::BloodRed => Color32::from_rgb(255, 91, 97),
+        }
+    }
+    fn selection_fill(self) -> Color32 {
+        match self {
+            Self::Ice => Color32::from_rgb(24, 54, 65),
+            Self::BloodRed => Color32::from_rgb(57, 20, 25),
+        }
+    }
+    fn hovered_fill(self) -> Color32 {
+        match self {
+            Self::Ice => Color32::from_rgb(34, 45, 51),
+            Self::BloodRed => Color32::from_rgb(47, 39, 42),
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Prefs {
     favorites: HashSet<String>,
     tile: f32,
     macos_window_controls: bool,
+    accent: Accent,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -24,6 +68,7 @@ impl Default for Prefs {
             favorites: HashSet::new(),
             tile: 112.,
             macos_window_controls: cfg!(target_os = "macos"),
+            accent: Accent::default(),
         }
     }
 }
@@ -58,7 +103,7 @@ struct App {
 fn rgb(a: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(a[0], a[1], a[2], a[3])
 }
-fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
+fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, accent: Accent) -> egui::Response {
     let (rect, mut response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.), Sense::click());
     if response.clicked()
@@ -77,9 +122,9 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
         Vec2::new(46., 27.),
     );
     let active_track = if response.hovered() {
-        Color32::from_rgb(224, 36, 49)
+        accent.color().gamma_multiply(1.08)
     } else {
-        BLOOD_RED
+        accent.color()
     };
     let track_color = Color32::from_rgb(66, 67, 72).lerp_to_gamma(active_track, t);
     ui.painter().rect_filled(track, 14., track_color);
@@ -100,6 +145,7 @@ fn navigation_segment(
     selected: bool,
     label: &str,
     width: f32,
+    accent: Accent,
 ) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, 32.), Sense::click());
     if response.clicked()
@@ -111,7 +157,7 @@ fn navigation_segment(
         response.mark_changed();
     }
     let fill = if selected {
-        BLOOD_RED
+        accent.color()
     } else if response.hovered() {
         Color32::from_rgb(42, 43, 48)
     } else {
@@ -125,10 +171,44 @@ fn navigation_segment(
         label,
         FontId::proportional(13.),
         if selected {
-            Color32::WHITE
+            accent.on_color()
         } else {
             ui.visuals().text_color()
         },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+    });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+fn accent_choice(ui: &mut egui::Ui, selected: bool, accent: Accent, label: &str) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(124., 36.), Sense::click());
+    if response.clicked()
+        || (response.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Space) || input.key_pressed(egui::Key::Enter)
+            }))
+    {
+        response.mark_changed();
+    }
+    let fill = if selected {
+        accent.selection_fill()
+    } else if response.hovered() {
+        Color32::from_rgb(42, 43, 48)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(10), fill);
+    let swatch = accent.color();
+    let center = Pos2::new(rect.left() + 17., rect.center().y);
+    ui.painter().circle_filled(center, 5.5, swatch);
+    ui.painter().text(
+        Pos2::new(rect.left() + 30., rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.),
+        ui.visuals().text_color(),
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
@@ -211,6 +291,7 @@ impl App {
         a
     }
     fn theme(&mut self, ctx: &egui::Context) {
+        let accent = self.prefs.accent;
         let mut s = (*ctx.style()).clone();
         s.spacing.item_spacing = Vec2::new(10., 10.);
         s.spacing.button_padding = Vec2::new(12., 8.);
@@ -222,13 +303,13 @@ impl App {
         v.extreme_bg_color = Color32::from_rgb(12, 13, 16);
         v.faint_bg_color = Color32::from_rgb(22, 23, 28);
         v.code_bg_color = Color32::from_rgb(20, 21, 26);
-        v.hyperlink_color = Color32::from_rgb(255, 91, 97);
+        v.hyperlink_color = accent.hyperlink();
         v.widgets.inactive.bg_fill = Color32::from_rgb(31, 32, 38);
-        v.widgets.hovered.bg_fill = Color32::from_rgb(47, 39, 42);
-        v.widgets.active.bg_fill = BLOOD_RED;
+        v.widgets.hovered.bg_fill = accent.hovered_fill();
+        v.widgets.active.bg_fill = accent.color();
         v.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(58, 60, 68);
-        v.selection.bg_fill = Color32::from_rgb(57, 20, 25);
-        v.selection.stroke = Stroke::new(1_f32, BLOOD_RED);
+        v.selection.bg_fill = accent.selection_fill();
+        v.selection.stroke = Stroke::new(1_f32, accent.color());
         v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, Color32::from_rgb(48, 50, 57));
         v.window_corner_radius = egui::CornerRadius::same(14);
         v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(9);
@@ -351,7 +432,8 @@ impl App {
                             (Page::Showcase, "Animation Studio", 132.),
                         ] {
                             let selected = self.page == page;
-                            let response = navigation_segment(ui, selected, label, width);
+                            let response =
+                                navigation_segment(ui, selected, label, width, self.prefs.accent);
                             if response.clicked() || response.changed() {
                                 self.page = page;
                             }
@@ -596,9 +678,13 @@ impl App {
             } else {
                 "▶  Play"
             };
-            let primary = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
-                .fill(BLOOD_RED)
-                .min_size(Vec2::new(110., 36.));
+            let primary = egui::Button::new(
+                RichText::new(label)
+                    .strong()
+                    .color(self.prefs.accent.on_color()),
+            )
+            .fill(self.prefs.accent.color())
+            .min_size(Vec2::new(110., 36.));
             if ui.add(primary).clicked() {
                 if !self.playing && self.progress >= 1. {
                     self.progress = 0.;
@@ -624,7 +710,7 @@ impl App {
                 ui.ctx().request_repaint();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                switch(ui, &mut self.repeat, "Loop");
+                switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
             });
         });
         ui.horizontal(|ui| {
@@ -648,12 +734,51 @@ impl App {
             ui.add_space(20.);
             ui.group(|ui| {
                 ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("Accent color").strong());
+                ui.weak("Choose the highlight used throughout the app.");
+                ui.add_space(4.);
+                let mut choice = None;
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(23, 24, 28))
+                    .corner_radius(egui::CornerRadius::same(13))
+                    .inner_margin(egui::Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let ice = accent_choice(
+                                ui,
+                                self.prefs.accent == Accent::Ice,
+                                Accent::Ice,
+                                "Ice",
+                            );
+                            if ice.clicked() || ice.changed() {
+                                choice = Some(Accent::Ice);
+                            }
+                            let red = accent_choice(
+                                ui,
+                                self.prefs.accent == Accent::BloodRed,
+                                Accent::BloodRed,
+                                "Blood red",
+                            );
+                            if red.clicked() || red.changed() {
+                                choice = Some(Accent::BloodRed);
+                            }
+                        });
+                    });
+                if let Some(accent) = choice {
+                    self.prefs.accent = accent;
+                    self.theme(ui.ctx());
+                }
+            });
+            ui.add_space(10.);
+            ui.group(|ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("Window").strong());
                 ui.add_space(4.);
                 let response = switch(
                     ui,
                     &mut self.prefs.macos_window_controls,
                     "macOS window controls",
+                    self.prefs.accent,
                 );
                 ui.weak("Switch on for macOS traffic lights; switch off for integrated window controls.");
                 if response.changed() {
@@ -1040,15 +1165,20 @@ impl eframe::App for App {
                     ui.separator();
                     if self.playing {
                         ui.colored_label(
-                            BLOOD_RED,
+                            self.prefs.accent.color(),
                             format!("Playing · {:.0}%", self.progress * 100.),
                         );
                     } else {
                         ui.weak(&self.notice);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let settings =
-                            navigation_segment(ui, self.page == Page::Settings, "Settings", 96.);
+                        let settings = navigation_segment(
+                            ui,
+                            self.page == Page::Settings,
+                            "Settings",
+                            96.,
+                            self.prefs.accent,
+                        );
                         if settings.clicked() || settings.changed() {
                             self.page = if self.page == Page::Settings {
                                 Page::Library
