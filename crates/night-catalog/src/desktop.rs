@@ -1029,11 +1029,6 @@ impl App {
                 self.notice = "Animation replaying".into();
                 ui.ctx().request_repaint();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.allocate_ui(Vec2::new(86., 34.), |ui| {
-                    switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
-                });
-            });
         });
         let percent = format!("{:.0}%", self.progress * 100.);
         let timeline = ui
@@ -1043,6 +1038,7 @@ impl App {
                     .on_hover_text(percent)
             })
             .inner;
+        switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
         if timeline.dragged() || timeline.clicked() || (timeline.changed() && timeline.has_focus())
         {
             self.playing = false;
@@ -1456,7 +1452,9 @@ impl App {
                         egui::TextEdit::singleline(&mut self.query)
                             .id(egui::Id::new(SEARCH_ID))
                             .hint_text("Search symbols")
-                            .desired_width((ui.available_width() - clear_width - 8.).max(140.))
+                            .min_size(Vec2::new(0., 24.))
+                            .vertical_align(egui::Align::Center)
+                            .desired_width((ui.available_width() - clear_width - 16.).max(140.))
                             .frame(false),
                     );
                     if std::mem::take(&mut self.focus_search) {

@@ -13,6 +13,8 @@ A dark, local desktop catalog for browsing SF Symbols, previewing rendering styl
 - Preview motion in Animation Studio and copy Rust animation code.
 - Copy symbol names and SVG output for unrestricted symbols.
 - Connect MCP clients to the local catalog over standard input and output.
+- Keyboard: Ctrl/⌘+F search, arrows to move, Enter to animate, Space to play, Ctrl/⌘+D favorite.
+- Check for updates from Settings. The app goes online only when you ask.
 
 ## Build
 
@@ -32,6 +34,8 @@ sfsymbols --list heart
 sfsymbols --svg heart.fill
 sfsymbols --mcp
 ```
+
+See [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) for installers and releases.
 
 ## MCP
 
