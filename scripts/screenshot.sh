@@ -19,6 +19,8 @@ xdotool windowactivate --sync "$win" 2>/dev/null || xdotool windowfocus "$win" |
 xdotool key ctrl+2; shot studio "$2"
 xdotool key ctrl+comma; shot settings "$2"
 xdotool key ctrl+1
+xdotool key ctrl+f; xdotool type --delay 60 heart; xdotool key Return; sleep 1; xdotool key ctrl+d Right; shot search "$2"
+xdotool key Escape
 xdotool windowsize "$win" 900 580; shot narrow "$2"
 kill "$app"
 INNER

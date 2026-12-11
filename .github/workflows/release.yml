@@ -94,7 +94,7 @@ jobs:
     needs: draft
     permissions:
       contents: write
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       matrix:
         include:

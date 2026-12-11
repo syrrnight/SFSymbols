@@ -50,12 +50,6 @@ impl Accent {
             Self::BloodRed => Color32::from_rgb(57, 20, 25),
         }
     }
-    fn hovered_fill(self) -> Color32 {
-        match self {
-            Self::Ice => Color32::from_rgb(34, 45, 51),
-            Self::BloodRed => Color32::from_rgb(47, 39, 42),
-        }
-    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -109,7 +103,6 @@ struct App {
     notice_shown: String,
     notice_since: Instant,
     ui_icons: HashMap<usize, TextureHandle>,
-    variants: Option<(usize, Vec<&'static str>)>,
     focus_search: bool,
     reveal_selected: bool,
     grid_columns: usize,
@@ -235,7 +228,7 @@ fn action_button(
         egui::Button::new(label)
     }
     .corner_radius(egui::CornerRadius::same(10))
-    .min_size(Vec2::new(0., 36.));
+    .min_size(Vec2::new(0., 34.));
     ui.add_enabled(enabled, button)
 }
 fn primary_button(
@@ -281,6 +274,13 @@ fn primary_button(
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::FAINT)
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_LARGE))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, add);
 }
 fn sidebar_icon_names(label: &str) -> &'static [&'static str] {
     match label {
@@ -534,7 +534,6 @@ impl App {
             notice_shown: String::new(),
             notice_since: Instant::now(),
             ui_icons: HashMap::new(),
-            variants: None,
             focus_search: false,
             reveal_selected: false,
             grid_columns: 1,
@@ -1019,19 +1018,18 @@ impl App {
                 self.notice = "Animation replaying".into();
                 ui.ctx().request_repaint();
             }
-        });
-        ui.horizontal(|ui| {
-            ui.weak(format!("Timeline  {:.0}%", self.progress * 100.));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.allocate_ui(Vec2::new(86., 34.), |ui| {
                     switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
                 });
             });
         });
+        let percent = format!("{:.0}%", self.progress * 100.);
         let timeline = ui
             .scope(|ui| {
                 ui.spacing_mut().slider_width = ui.available_width() - 8.;
                 ui.add(egui::Slider::new(&mut self.progress, 0.0..=1.0).show_value(false))
+                    .on_hover_text(percent)
             })
             .inner;
         if timeline.dragged() || timeline.clicked() || (timeline.changed() && timeline.has_focus())
@@ -1041,55 +1039,64 @@ impl App {
         }
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
-        let settings_icon = self.symbol_thumb(ui.ctx(), &["gearshape.fill", "gearshape", "gear"]);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let width = ui.available_width().min(620.);
+                let inset = (ui.available_width() - width) / 2.;
+                ui.horizontal(|ui| {
+                    ui.add_space(inset);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        self.settings_body(ui);
+                    });
+                });
+            });
+    }
+    fn settings_body(&mut self, ui: &mut egui::Ui) {
         let accent_icon = self.symbol_thumb(ui.ctx(), &["paintpalette.fill", "paintpalette"]);
         let window_icon = self.symbol_thumb(ui.ctx(), &["macwindow", "rectangle.on.rectangle"]);
         let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(24.);
-            Self::section_title(ui, "Settings", settings_icon.as_ref(), 28.);
-            ui.weak("SFSymbols · By night");
-            ui.add_space(20.);
-            ui.group(|ui| {
-                ui.set_min_width(ui.available_width());
-                Self::section_title(ui, "Accent color", accent_icon.as_ref(), 15.);
-                ui.weak("Choose the highlight used throughout the app.");
-                ui.add_space(4.);
-                let mut choice = None;
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(23, 24, 28))
-                    .corner_radius(egui::CornerRadius::same(13))
-                    .inner_margin(egui::Margin::same(3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let ice = accent_choice(
-                                ui,
-                                self.prefs.accent == Accent::Ice,
-                                Accent::Ice,
-                                "Ice",
-                            );
-                            if ice.clicked() || ice.changed() {
-                                choice = Some(Accent::Ice);
-                            }
-                            let red = accent_choice(
-                                ui,
-                                self.prefs.accent == Accent::BloodRed,
-                                Accent::BloodRed,
-                                "Blood red",
-                            );
-                            if red.clicked() || red.changed() {
-                                choice = Some(Accent::BloodRed);
-                            }
-                        });
+        ui.add_space(24.);
+        ui.label(RichText::new("Settings").size(24.).strong());
+        ui.weak("SFSymbols · By night");
+        ui.add_space(20.);
+        card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            Self::section_title(ui, "Accent color", accent_icon.as_ref(), 15.);
+            ui.weak("Choose the highlight used throughout the app.");
+            ui.add_space(4.);
+            let mut choice = None;
+            egui::Frame::new()
+                .fill(Color32::from_rgb(23, 24, 28))
+                .corner_radius(egui::CornerRadius::same(13))
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let ice =
+                            accent_choice(ui, self.prefs.accent == Accent::Ice, Accent::Ice, "Ice");
+                        if ice.clicked() || ice.changed() {
+                            choice = Some(Accent::Ice);
+                        }
+                        let red = accent_choice(
+                            ui,
+                            self.prefs.accent == Accent::BloodRed,
+                            Accent::BloodRed,
+                            "Blood red",
+                        );
+                        if red.clicked() || red.changed() {
+                            choice = Some(Accent::BloodRed);
+                        }
                     });
-                if let Some(accent) = choice {
-                    self.prefs.accent = accent;
-                    self.theme(ui.ctx());
-                }
-            });
-            if !cfg!(target_os = "macos") {
+                });
+            if let Some(accent) = choice {
+                self.prefs.accent = accent;
+                self.theme(ui.ctx());
+            }
+        });
+        if !cfg!(target_os = "macos") {
             ui.add_space(10.);
-            ui.group(|ui| {
+            card(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 Self::section_title(ui, "Window", window_icon.as_ref(), 15.);
                 ui.add_space(4.);
@@ -1104,26 +1111,28 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             });
+        }
+
+        ui.add_space(10.);
+        card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Motion").size(15.).strong());
+            ui.add_space(4.);
+            let response = switch(
+                ui,
+                &mut self.prefs.reduce_motion,
+                "Reduce motion",
+                self.prefs.accent,
+            );
+            ui.weak(
+                "Turns off interface transitions and stops animations from starting on their own.",
+            );
+            if response.changed() {
+                self.theme(ui.ctx());
             }
+        });
 
-            ui.add_space(10.);
-            ui.group(|ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Motion").size(15.).strong());
-                ui.add_space(4.);
-                let response = switch(
-                    ui,
-                    &mut self.prefs.reduce_motion,
-                    "Reduce motion",
-                    self.prefs.accent,
-                );
-                ui.weak("Turns off interface transitions and stops animations from starting on their own.");
-                if response.changed() {
-                    self.theme(ui.ctx());
-                }
-            });
-
-            egui::CollapsingHeader::new("MCP server")
+        egui::CollapsingHeader::new("MCP server")
                 .id_salt("mcp-settings")
                 .default_open(false)
                 .show(ui, |ui| {
@@ -1161,34 +1170,37 @@ impl App {
                     );
                 }
             });
-            ui.add_space(18.);
-            ui.label(RichText::new("About").size(15.).strong());
-            ui.label(format!(
-                "SFSymbols {} (build {BUILD_NUMBER}) · {RELEASE_CHANNEL}",
-                env!("CARGO_PKG_VERSION")
-            ));
-            ui.weak("A local browser for SF Symbols and their animation data.");
-            ui.weak("Independent project, not affiliated with or endorsed by Apple.");
-            ui.add_space(12.);
-            ui.label(RichText::new("Keyboard shortcuts").size(15.).strong());
-            let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-            egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
-                for (keys, action) in [
-                    (format!("{key}F"), "Search"),
-                    (format!("{key}1, {key}2"), "Library, Animation Studio"),
-                    (format!("{key},"), "Settings"),
-                    ("Arrows".into(), "Move through symbols"),
-                    ("Enter".into(), "Open in Animation Studio"),
-                    ("Space".into(), "Play or pause"),
-                    (format!("{key}C"), "Copy symbol name"),
-                    (format!("{key}D"), "Add or remove favorite"),
-                    ("Esc".into(), "Clear search"),
-                ] {
-                    ui.monospace(keys);
-                    ui.label(action);
-                    ui.end_row();
-                }
-            });
+        ui.add_space(18.);
+        ui.label(RichText::new("About").size(15.).strong());
+        ui.label(format!(
+            "SFSymbols {} (build {BUILD_NUMBER}) · {RELEASE_CHANNEL}",
+            env!("CARGO_PKG_VERSION")
+        ));
+        ui.weak("A local browser for SF Symbols and their animation data.");
+        ui.weak("Independent project, not affiliated with or endorsed by Apple.");
+        ui.add_space(12.);
+        ui.label(RichText::new("Keyboard shortcuts").size(15.).strong());
+        let key = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
+        egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
+            for (keys, action) in [
+                (format!("{key}F"), "Search"),
+                (format!("{key}1, {key}2"), "Library, Animation Studio"),
+                (format!("{key},"), "Settings"),
+                ("Arrows".into(), "Move through symbols"),
+                ("Enter".into(), "Open in Animation Studio"),
+                ("Space".into(), "Play or pause"),
+                (format!("{key}C"), "Copy symbol name"),
+                (format!("{key}D"), "Add or remove favorite"),
+                ("Esc".into(), "Clear search"),
+            ] {
+                ui.monospace(keys);
+                ui.label(action);
+                ui.end_row();
+            }
         });
     }
     fn inspector(&mut self, ui: &mut egui::Ui) {
@@ -1198,7 +1210,29 @@ impl App {
         let category = i.category();
         let since = i.since;
         let restricted = i.restricted();
-        ui.add(egui::Label::new(RichText::new(name).size(18.).strong()).wrap());
+        let favorite = self.prefs.favorites.contains(name);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (star, color, label) = if favorite {
+                    ("★", theme::WARNING, "Remove from favorites")
+                } else {
+                    ("☆", theme::TEXT_SECONDARY, "Add to favorites")
+                };
+                let button = egui::Button::new(RichText::new(star).size(18.).color(color))
+                    .frame(false)
+                    .min_size(Vec2::splat(30.));
+                let response = ui.add(button).on_hover_text(label);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                });
+                if response.clicked() {
+                    self.toggle_favorite(self.selected);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(name).size(18.).strong()).wrap());
+                });
+            });
+        });
         ui.label(
             RichText::new(format!("{category}  ·  {since}"))
                 .size(12.)
@@ -1218,12 +1252,6 @@ impl App {
             let r = Rect::from_center_size(card.center(), Vec2::splat(side - 24.));
             self.frame(ui, r, self.selected, m, self.progress);
         }
-        let favorite = self.prefs.favorites.contains(name);
-        let favorite_icon = if favorite {
-            self.symbol_thumb(ui.ctx(), &["star.slash.fill", "star.fill"])
-        } else {
-            self.symbol_thumb(ui.ctx(), &["star.fill", "star"])
-        };
         let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
         let svg_icon = self.symbol_thumb(
             ui.ctx(),
@@ -1231,10 +1259,6 @@ impl App {
         );
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.);
-            let label = if favorite { "Unfavorite" } else { "Favorite" };
-            if action_button(ui, label, favorite_icon.as_ref(), true).clicked() {
-                self.toggle_favorite(self.selected);
-            }
             if action_button(ui, "Copy name", copy_icon.as_ref(), true).clicked() {
                 ui.ctx().copy_text(name.into());
                 self.notice = "Symbol name copied".into();
@@ -1264,14 +1288,7 @@ impl App {
                 self.motion_controls(ui);
             });
         }
-        if self.variants.as_ref().map(|v| v.0) != Some(self.selected) {
-            self.variants = Some((self.selected, self.catalog.variants(name)));
-        }
-        let variants = self
-            .variants
-            .as_ref()
-            .map(|v| v.1.clone())
-            .unwrap_or_default();
+        let variants = self.catalog.variants(name);
         if !variants.is_empty() {
             ui.separator();
             ui.label(RichText::new("Variants").strong());
@@ -1716,10 +1733,12 @@ impl App {
                         .into_iter()
                         .filter(|effect| *effect != Effect::None)
                     {
-                        let chip = egui::SelectableLabel::new(
-                            self.motion.effect == effect,
-                            effect.label(),
-                        );
+                        let fill = if self.motion.effect == effect {
+                            self.prefs.accent.selection_fill()
+                        } else {
+                            theme::CONTROL
+                        };
+                        let chip = egui::Button::new(effect.label()).fill(fill);
                         if ui.add_sized([132., 32.], chip).clicked() {
                             self.motion.effect = effect;
                             self.progress = 0.;
