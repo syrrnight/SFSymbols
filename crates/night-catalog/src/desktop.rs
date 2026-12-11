@@ -177,9 +177,9 @@ fn navigation_segment(
         response.mark_changed();
     }
     let fill = if selected {
-        accent.color()
+        accent.selection_fill()
     } else if response.hovered() {
-        Color32::from_rgb(42, 43, 48)
+        theme::HOVER
     } else {
         Color32::TRANSPARENT
     };
@@ -187,7 +187,7 @@ fn navigation_segment(
         .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
     theme::focus_ring(ui, &response, rect, theme::RADIUS);
     let text_color = if selected {
-        accent.on_color()
+        accent.color()
     } else {
         ui.visuals().text_color()
     };
@@ -237,6 +237,50 @@ fn action_button(
     .corner_radius(egui::CornerRadius::same(10))
     .min_size(Vec2::new(0., 36.));
     ui.add_enabled(enabled, button)
+}
+fn primary_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<&TextureHandle>,
+    width: f32,
+    accent: Accent,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.), Sense::click());
+    let fill = if response.hovered() {
+        accent.color().gamma_multiply(1.08)
+    } else {
+        accent.color()
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(2.),
+            egui::CornerRadius::same(theme::RADIUS_SMALL),
+            Stroke::new(2_f32, accent.on_color()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = accent.on_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.), color);
+    let x = rect.center().x - (20. + galley.size().x) / 2.;
+    if let Some(icon) = icon {
+        ui.painter().image(
+            icon.id(),
+            Rect::from_center_size(Pos2::new(x + 7., rect.center().y), Vec2::splat(13.)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            color,
+        );
+    }
+    ui.painter().galley(
+        Pos2::new(x + 20., rect.center().y - galley.size().y / 2.),
+        galley,
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 fn sidebar_icon_names(label: &str) -> &'static [&'static str] {
     match label {
@@ -499,6 +543,7 @@ impl App {
             #[cfg(target_os = "windows")]
             native_window_styled: false,
         };
+        theme::load_system_font(&cc.egui_ctx);
         a.theme(&cc.egui_ctx);
         a.refresh();
         a
@@ -599,11 +644,30 @@ impl App {
         self.live.push(t);
     }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let native = cfg!(target_os = "macos");
-            // Leave room for the system's close, minimize and zoom buttons.
-            ui.add_space(if native { 72. } else { 12. });
-            if !native && self.prefs.macos_window_controls {
+        let native = cfg!(target_os = "macos");
+        let lights = !native && self.prefs.macos_window_controls;
+        // The whole bar drags the window; controls laid over it take priority.
+        let (bar, drag) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), 36.),
+            Sense::click_and_drag(),
+        );
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        let maximized = ui
+            .ctx()
+            .input(|input| input.viewport().maximized.unwrap_or(false));
+        if drag.double_clicked() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        // On macOS the system draws its own buttons in this space.
+        let mut x = bar.left() + if native { 76. } else { 8. };
+        if lights {
+            let area = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(76., 36.));
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area).layout(layout), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
                 Self::traffic_light(
                     ui,
                     "Close",
@@ -616,108 +680,129 @@ impl App {
                     Color32::from_rgb(254, 188, 46),
                     egui::ViewportCommand::Minimized(true),
                 );
-                let maximized = ui
-                    .ctx()
-                    .input(|input| input.viewport().maximized.unwrap_or(false));
                 Self::traffic_light(
                     ui,
                     if maximized { "Restore" } else { "Zoom" },
                     Color32::from_rgb(40, 201, 64),
                     egui::ViewportCommand::Maximized(!maximized),
                 );
-                ui.add_space(14.);
-            }
-            let (logo_rect, logo_response) =
-                ui.allocate_exact_size(Vec2::splat(28.), Sense::click_and_drag());
-            ui.painter().image(
-                self.logo.id(),
-                logo_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                Color32::WHITE,
-            );
-            logo_response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "SFSymbols")
             });
-            if logo_response.drag_started() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-            if logo_response.double_clicked() {
-                let maximized = ui
-                    .ctx()
-                    .input(|input| input.viewport().maximized.unwrap_or(false));
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            }
-            ui.add_space(18.);
-            ui.add_space(10.);
-            // Leave a real, flexible hit area between navigation and controls:
-            // frameless windows have no native titlebar drag surface.
-            let trailing_width = if native || self.prefs.macos_window_controls {
-                82.
-            } else {
-                232.
-            };
-            let drag_width = (ui.available_width() - trailing_width).max(0.);
-            let (_, drag_region) =
-                ui.allocate_exact_size(Vec2::new(drag_width, 34.), Sense::click_and_drag());
-            if drag_region.drag_started() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-            if drag_region.double_clicked() {
-                let maximized = ui
-                    .ctx()
-                    .input(|input| input.viewport().maximized.unwrap_or(false));
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !native && !self.prefs.macos_window_controls {
-                    Self::window_control_button(ui, "Close", "×", egui::ViewportCommand::Close);
-                    let maximized = ui
-                        .ctx()
-                        .input(|input| input.viewport().maximized.unwrap_or(false));
-                    Self::window_control_button(
-                        ui,
-                        if maximized { "Restore" } else { "Maximize" },
-                        if maximized { "❐" } else { "□" },
-                        egui::ViewportCommand::Maximized(!maximized),
-                    );
-                    Self::window_control_button(
-                        ui,
-                        "Minimize",
-                        "−",
-                        egui::ViewportCommand::Minimized(true),
-                    );
-                }
+            x += 84.;
+        }
+        let logo = Rect::from_center_size(Pos2::new(x + 13., bar.center().y), Vec2::splat(24.));
+        ui.painter().image(
+            self.logo.id(),
+            logo,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            Color32::WHITE,
+        );
+        ui.painter().text(
+            Pos2::new(x + 34., bar.center().y),
+            Align2::LEFT_CENTER,
+            "SFSymbols",
+            FontId::proportional(14.),
+            theme::TEXT,
+        );
+
+        let library_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
+        let studio_icon = self.symbol_thumb(ui.ctx(), &["play.rectangle.fill", "play.fill"]);
+        let settings_icon = self.symbol_thumb(ui.ctx(), &["gearshape.fill", "gearshape", "gear"]);
+        let tabs = Rect::from_center_size(bar.center(), Vec2::new(96. + 148. + 10., 36.));
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| {
+            egui::Frame::new()
+                .fill(theme::SUNKEN)
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_LARGE))
+                .inner_margin(egui::Margin::same(2))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    for (page, label, width, icon) in [
+                        (Page::Library, "Library", 96., library_icon.as_ref()),
+                        (
+                            Page::Showcase,
+                            "Animation Studio",
+                            148.,
+                            studio_icon.as_ref(),
+                        ),
+                    ] {
+                        let response = navigation_segment(
+                            ui,
+                            self.page == page,
+                            label,
+                            icon,
+                            width,
+                            self.prefs.accent,
+                        );
+                        if response.clicked() || response.changed() {
+                            self.page = page;
+                        }
+                    }
+                });
+        });
+
+        let end = Rect::from_min_max(Pos2::new(tabs.right(), bar.top()), bar.max);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(end).layout(layout), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            if !native && !lights {
+                Self::window_control_button(ui, "Close", egui::ViewportCommand::Close);
+                Self::window_control_button(
+                    ui,
+                    if maximized { "Restore" } else { "Maximize" },
+                    egui::ViewportCommand::Maximized(!maximized),
+                );
+                Self::window_control_button(ui, "Minimize", egui::ViewportCommand::Minimized(true));
                 ui.add_space(8.);
-                ui.weak(format!("{} symbols", self.catalog.icons.len()));
-            });
+            }
+            let settings = navigation_segment(
+                ui,
+                self.page == Page::Settings,
+                "Settings",
+                settings_icon.as_ref(),
+                96.,
+                self.prefs.accent,
+            );
+            if settings.clicked() || settings.changed() {
+                self.page = if self.page == Page::Settings {
+                    Page::Library
+                } else {
+                    Page::Settings
+                };
+            }
         });
     }
-    fn window_control_button(
-        ui: &mut egui::Ui,
-        label: &str,
-        glyph: &str,
-        command: egui::ViewportCommand,
-    ) {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(42., 34.), Sense::click());
+    fn window_control_button(ui: &mut egui::Ui, label: &str, command: egui::ViewportCommand) {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(40., 32.), Sense::click());
         let fill = if response.hovered() && label == "Close" {
             theme::DANGER
         } else if response.hovered() {
-            Color32::from_rgb(53, 54, 60)
+            theme::HOVER
         } else {
             Color32::TRANSPARENT
         };
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_SMALL), fill);
         theme::focus_ring(ui, &response, rect, theme::RADIUS_SMALL);
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            glyph,
-            FontId::proportional(15.),
-            ui.visuals().text_color(),
-        );
+        let c = rect.center();
+        let stroke = Stroke::new(1.2_f32, theme::TEXT);
+        let painter = ui.painter();
+        match label {
+            "Close" => {
+                painter.line_segment([c + Vec2::new(-4.5, -4.5), c + Vec2::new(4.5, 4.5)], stroke);
+                painter.line_segment([c + Vec2::new(-4.5, 4.5), c + Vec2::new(4.5, -4.5)], stroke);
+            }
+            "Minimize" => {
+                painter.line_segment([c + Vec2::new(-5., 0.), c + Vec2::new(5., 0.)], stroke);
+            }
+            _ => {
+                painter.rect_stroke(
+                    Rect::from_center_size(c, Vec2::splat(9.)),
+                    egui::CornerRadius::same(1),
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
         if response.on_hover_text(label).clicked() {
             ui.ctx().send_viewport_cmd(command);
@@ -917,28 +1002,11 @@ impl App {
             ui.ctx(),
             &["arrow.counterclockwise", "arrow.uturn.backward"],
         );
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let label = if self.playing { "Pause" } else { "Play" };
-            let primary = if let Some(icon) = play_icon.as_ref() {
-                egui::Button::image_and_text((icon.id(), Vec2::splat(15.)), label)
-                    .image_tint_follows_text_color(true)
-            } else {
-                egui::Button::new(label)
-            }
-            .corner_radius(egui::CornerRadius::same(11))
-            .fill(self.prefs.accent.color())
-            .min_size(Vec2::new(104., 36.));
-            if ui.add(primary).clicked() {
-                if !self.playing && self.progress >= 1. {
-                    self.progress = 0.;
-                }
-                self.playing = !self.playing;
-                self.last = Instant::now();
-                self.notice = if self.playing {
-                    "Animation playing".into()
-                } else {
-                    "Animation paused".into()
-                };
+            let primary = primary_button(ui, label, play_icon.as_ref(), 104., self.prefs.accent);
+            if primary.clicked() {
+                self.toggle_playback();
                 ui.ctx().request_repaint();
             }
             if action_button(ui, "Replay", replay_icon.as_ref(), true)
@@ -951,17 +1019,21 @@ impl App {
                 self.notice = "Animation replaying".into();
                 ui.ctx().request_repaint();
             }
-            ui.allocate_ui(Vec2::new(86., 36.), |ui| {
-                switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
-            });
         });
         ui.horizontal(|ui| {
-            ui.weak("Timeline");
+            ui.weak(format!("Timeline  {:.0}%", self.progress * 100.));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(format!("{:.0}%", self.progress * 100.));
+                ui.allocate_ui(Vec2::new(86., 34.), |ui| {
+                    switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
+                });
             });
         });
-        let timeline = ui.add(egui::Slider::new(&mut self.progress, 0.0..=1.0).show_value(false));
+        let timeline = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = ui.available_width() - 8.;
+                ui.add(egui::Slider::new(&mut self.progress, 0.0..=1.0).show_value(false))
+            })
+            .inner;
         if timeline.dragged() || timeline.clicked() || (timeline.changed() && timeline.has_focus())
         {
             self.playing = false;
@@ -1120,31 +1192,31 @@ impl App {
         });
     }
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.);
-        ui.heading("Inspector");
+        ui.add_space(14.);
         let i = &self.catalog.icons[self.selected];
         let name = i.name;
         let category = i.category();
         let since = i.since;
         let restricted = i.restricted();
-        ui.label(RichText::new(name).size(17.).strong());
-        ui.weak(format!("{category}  ·  {since}"));
+        ui.add(egui::Label::new(RichText::new(name).size(18.).strong()).wrap());
+        ui.label(
+            RichText::new(format!("{category}  ·  {since}"))
+                .size(12.)
+                .color(theme::TEXT_SECONDARY),
+        );
         if self.page == Page::Library {
-            let side = ui.available_width().min(260.);
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            let width = ui.available_width();
+            let side = width.min(240.);
+            let (card, _) = ui.allocate_exact_size(Vec2::new(width, side), Sense::hover());
             ui.painter()
-                .rect_filled(r, 14., ui.visuals().extreme_bg_color);
-            self.frame(
-                ui,
-                r,
-                self.selected,
-                if self.playing || self.progress > 0. {
-                    self.motion
-                } else {
-                    rest()
-                },
-                self.progress,
-            );
+                .rect_filled(card, f32::from(theme::RADIUS_LARGE), theme::SUNKEN);
+            let m = if self.playing || self.progress > 0. {
+                self.motion
+            } else {
+                rest()
+            };
+            let r = Rect::from_center_size(card.center(), Vec2::splat(side - 24.));
+            self.frame(ui, r, self.selected, m, self.progress);
         }
         let favorite = self.prefs.favorites.contains(name);
         let favorite_icon = if favorite {
@@ -1152,37 +1224,29 @@ impl App {
         } else {
             self.symbol_thumb(ui.ctx(), &["star.fill", "star"])
         };
-        if action_button(
-            ui,
-            if favorite {
-                "Remove from favorites"
-            } else {
-                "Add to favorites"
-            },
-            favorite_icon.as_ref(),
-            true,
-        )
-        .clicked()
-        {
-            if favorite {
-                self.prefs.favorites.remove(name);
-            } else {
-                self.prefs.favorites.insert(name.into());
+        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
+        let svg_icon = self.symbol_thumb(
+            ui.ctx(),
+            &["curlybraces", "chevron.left.forwardslash.chevron.right"],
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            let label = if favorite { "Unfavorite" } else { "Favorite" };
+            if action_button(ui, label, favorite_icon.as_ref(), true).clicked() {
+                self.toggle_favorite(self.selected);
             }
-            self.refresh();
-        }
-        if let Some(g) = self.get_glyph(self.selected) {
-            ui.weak(format!(
-                "{} layers  ·  {} animation groups{}",
-                g.layers.len(),
-                g.groups,
-                if g.exact {
-                    "  ·  annotated"
-                } else {
-                    "  ·  merged"
+            if action_button(ui, "Copy name", copy_icon.as_ref(), true).clicked() {
+                ui.ctx().copy_text(name.into());
+                self.notice = "Symbol name copied".into();
+            }
+            if action_button(ui, "Copy SVG", svg_icon.as_ref(), !restricted).clicked() {
+                let style = self.style;
+                if let Some(g) = self.get_glyph(self.selected) {
+                    ui.ctx().copy_text(g.svg(style, 128));
+                    self.notice = "SVG copied".into();
                 }
-            ));
-        }
+            }
+        });
         if restricted {
             ui.colored_label(
                 theme::WARNING,
@@ -1190,7 +1254,7 @@ impl App {
             );
         }
         if self.page == Page::Library {
-            ui.add_space(4.);
+            ui.separator();
             self.playback_controls(ui);
             ui.separator();
             egui::CollapsingHeader::new("Appearance").show(ui, |ui| {
@@ -1199,23 +1263,6 @@ impl App {
             egui::CollapsingHeader::new("Animation settings").show(ui, |ui| {
                 self.motion_controls(ui);
             });
-            ui.separator();
-        }
-        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
-        if action_button(ui, "Copy symbol name", copy_icon.as_ref(), true).clicked() {
-            ui.ctx().copy_text(name.into());
-            self.notice = "Symbol name copied".into();
-        }
-        let svg_icon = self.symbol_thumb(
-            ui.ctx(),
-            &["curlybraces", "chevron.left.forwardslash.chevron.right"],
-        );
-        if action_button(ui, "Copy SVG", svg_icon.as_ref(), !restricted).clicked() {
-            let style = self.style;
-            if let Some(g) = self.get_glyph(self.selected) {
-                ui.ctx().copy_text(g.svg(style, 128));
-                self.notice = "SVG copied".into();
-            }
         }
         if self.variants.as_ref().map(|v| v.0) != Some(self.selected) {
             self.variants = Some((self.selected, self.catalog.variants(name)));
@@ -1227,21 +1274,42 @@ impl App {
             .unwrap_or_default();
         if !variants.is_empty() {
             ui.separator();
-            ui.label("Variants");
+            ui.label(RichText::new("Variants").strong());
             for n in variants {
                 if ui.link(n).clicked() {
-                    if let Some(i) = self.catalog.icons.iter().position(|x| x.name == n) {
+                    if let Some(&i) = self.icon_indices.get(n) {
                         self.selected = i;
                         self.progress = 0.;
                     }
                 }
             }
         }
+        if let Some(g) = self.get_glyph(self.selected) {
+            let detail = format!(
+                "{} layers  ·  {} animation groups{}",
+                g.layers.len(),
+                g.groups,
+                if g.exact {
+                    "  ·  annotated"
+                } else {
+                    "  ·  merged"
+                }
+            );
+            ui.separator();
+            ui.label(
+                RichText::new(detail)
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        }
+        ui.add_space(12.);
     }
     fn library(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(16.);
+        ui.add_space(14.);
         let title = if self.only_favorites {
             "Favorites"
+        } else if self.category == 0 {
+            "All Symbols"
         } else {
             categories()
                 .lines()
@@ -1249,10 +1317,16 @@ impl App {
                 .unwrap_or("All Symbols")
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(25.).strong());
-            ui.weak(format!("{}", self.results.len()));
+            ui.label(RichText::new(title).size(24.).strong());
+            ui.label(RichText::new(format!("{}", self.results.len())).color(theme::TEXT_SECONDARY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().slider_width = 100.;
+                ui.add(egui::Slider::new(&mut self.prefs.tile, 104.0..=168.0).show_value(false))
+                    .on_hover_text("Grid size");
+                ui.label(RichText::new("Size").size(12.).color(theme::TEXT_SECONDARY));
+            });
         });
-        ui.add_space(6.);
+        ui.add_space(2.);
         let search_icon = self.symbol_thumb(ui.ctx(), &["magnifyingglass"]);
         let browse_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
         let clear_icon = self.symbol_thumb(ui.ctx(), &["xmark.circle.fill", "xmark"]);
@@ -1261,8 +1335,8 @@ impl App {
         let (changed, cleared) = egui::Frame::new()
             .fill(Color32::from_rgb(25, 26, 31))
             .stroke(Stroke::new(1_f32, Color32::from_rgb(48, 50, 57)))
-            .corner_radius(egui::CornerRadius::same(16))
-            .inner_margin(egui::Margin::symmetric(12, 6))
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS_LARGE))
+            .inner_margin(egui::Margin::symmetric(12, 7))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -1317,8 +1391,7 @@ impl App {
         if changed || cleared {
             self.refresh();
         }
-        ui.add(egui::Slider::new(&mut self.prefs.tile, 104.0..=168.0).text("Grid size"));
-        ui.separator();
+        ui.add_space(4.);
         if self.results.is_empty() {
             let (title, detail) = if self.only_favorites {
                 (
@@ -1383,12 +1456,21 @@ impl App {
                         let color = if selected {
                             ui.visuals().selection.bg_fill
                         } else if response.hovered() {
-                            ui.visuals().widgets.hovered.bg_fill
+                            theme::HOVER
                         } else {
-                            ui.visuals().widgets.inactive.bg_fill
+                            theme::FAINT
                         };
-                        ui.painter().rect_filled(r, f32::from(theme::RADIUS), color);
-                        theme::focus_ring(ui, &response, r, theme::RADIUS);
+                        let radius = egui::CornerRadius::same(theme::RADIUS_LARGE);
+                        ui.painter().rect_filled(r, radius, color);
+                        if selected {
+                            ui.painter().rect_stroke(
+                                r,
+                                radius,
+                                ui.visuals().selection.stroke,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        theme::focus_ring(ui, &response, r, theme::RADIUS_LARGE);
                         let name = self.catalog.icons[id].name;
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
@@ -1398,9 +1480,9 @@ impl App {
                                 name,
                             )
                         });
-                        let side = (h - 28.).min(w - 12.);
+                        let side = (h - 36.).min(w - 20.);
                         let icon_rect = Rect::from_center_size(
-                            Pos2::new(r.center().x, r.top() + side / 2. + 4.),
+                            Pos2::new(r.center().x, r.top() + side / 2. + 10.),
                             Vec2::splat(side),
                         );
                         if selected && (self.playing || self.progress > 0.) {
@@ -1409,18 +1491,25 @@ impl App {
                             preview(ui.painter(), icon_rect, &t);
                             self.live.push(t);
                         }
-                        let cap = ((w - 14.) / 5.6).max(3.) as usize;
-                        let label = if name.len() > cap {
-                            format!("{}…", name.chars().take(cap - 1).collect::<String>())
+                        let ink = if selected {
+                            theme::TEXT
                         } else {
-                            name.to_string()
+                            theme::TEXT_SECONDARY
                         };
-                        ui.painter().text(
-                            Pos2::new(r.center().x, r.bottom() - 13.),
-                            Align2::CENTER_CENTER,
-                            label,
-                            FontId::proportional(12.),
-                            ui.visuals().text_color(),
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            name.to_string(),
+                            FontId::proportional(11.5),
+                            ink,
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(w - 16.);
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter().galley(
+                            Pos2::new(
+                                r.center().x - galley.size().x / 2.,
+                                r.bottom() - 9. - galley.size().y,
+                            ),
+                            galley,
+                            ink,
                         );
                         if self.prefs.favorites.contains(name) {
                             ui.painter().text(
@@ -1588,61 +1677,76 @@ impl App {
         }
     }
     fn studio(&mut self, ui: &mut egui::Ui) {
-        let browse_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
         let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
-        ui.add_space(12.);
-        ui.horizontal(|ui| {
-            let side = 132.;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-            ui.painter()
-                .rect_filled(rect, 20., ui.visuals().extreme_bg_color);
-            let motion = if self.playing || self.progress > 0. {
-                self.motion
-            } else {
-                rest()
-            };
-            self.frame(ui, rect, self.selected, motion, self.progress);
-            ui.vertical(|ui| {
-                ui.heading("Animation Studio");
-                ui.label(
-                    RichText::new(self.catalog.icons[self.selected].name)
-                        .size(19.)
-                        .strong(),
-                );
-                ui.weak(self.motion.effect.label());
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(14.);
+                let width = ui.available_width();
+                let height = (ui.ctx().screen_rect().height() * 0.38).clamp(200., 340.);
+                let (card, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+                ui.painter()
+                    .rect_filled(card, f32::from(theme::RADIUS_LARGE), theme::SUNKEN);
+                let motion = if self.playing || self.progress > 0. {
+                    self.motion
+                } else {
+                    rest()
+                };
+                let side = (height - 40.).min(width - 24.);
+                let r = Rect::from_center_size(card.center(), Vec2::splat(side));
+                self.frame(ui, r, self.selected, motion, self.progress);
+                ui.add_space(4.);
                 self.playback_controls(ui);
-                if action_button(ui, "Browse symbols", browse_icon.as_ref(), true).clicked() {
-                    self.page = Page::Library;
-                }
-                if action_button(ui, "Copy Rust code", copy_icon.as_ref(), true).clicked() {
-                    ui.ctx().copy_text(
-                        self.motion
-                            .rust_snippet(self.catalog.icons[self.selected].name),
-                    );
-                    self.notice = "Animation code copied".into();
-                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Effects").size(15.).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if action_button(ui, "Copy Rust code", copy_icon.as_ref(), true).clicked() {
+                            ui.ctx().copy_text(
+                                self.motion
+                                    .rust_snippet(self.catalog.icons[self.selected].name),
+                            );
+                            self.notice = "Animation code copied".into();
+                        }
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                    for effect in Effect::ALL
+                        .into_iter()
+                        .filter(|effect| *effect != Effect::None)
+                    {
+                        let chip = egui::SelectableLabel::new(
+                            self.motion.effect == effect,
+                            effect.label(),
+                        );
+                        if ui.add_sized([132., 32.], chip).clicked() {
+                            self.motion.effect = effect;
+                            self.progress = 0.;
+                            self.playing = true;
+                            self.last = Instant::now();
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                });
+                ui.add_space(8.);
+                egui::CollapsingHeader::new("Animation settings")
+                    .id_salt("studio-motion")
+                    .show(ui, |ui| self.motion_controls(ui));
             });
-        });
-        ui.separator();
-        ui.label(RichText::new("Effects").strong());
-        ui.weak("Choose an effect to preview it on this symbol.");
-        ui.horizontal_wrapped(|ui| {
-            for effect in Effect::ALL
-                .into_iter()
-                .filter(|effect| *effect != Effect::None)
-            {
-                if ui
-                    .selectable_label(self.motion.effect == effect, effect.label())
-                    .clicked()
-                {
-                    self.motion.effect = effect;
-                    self.progress = 0.;
-                    self.playing = true;
-                    self.last = Instant::now();
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
+    }
+    fn toast(&self, ctx: &egui::Context) {
+        if self.notice.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("toast"))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0., -18.))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.add(egui::Label::new(self.notice.as_str()).extend());
+                });
+            });
     }
 }
 impl eframe::App for App {
@@ -1673,87 +1777,15 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(17, 18, 22))
-                    .inner_margin(egui::Margin::symmetric(8, 6)),
+                    .fill(theme::BACKGROUND)
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
             )
             .show(ctx, |ui| {
                 self.toolbar(ui);
             });
-        let library_icon = self.symbol_thumb(ctx, &["square.grid.2x2", "square.grid.2x2.fill"]);
-        let studio_icon =
-            self.symbol_thumb(ctx, &["sparkles", "play.rectangle.fill", "play.rectangle"]);
-        let settings_icon = self.symbol_thumb(ctx, &["gearshape.fill", "gearshape", "gear"]);
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(17, 18, 22))
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("By night").size(15.).strong());
-                    ui.separator();
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(23, 24, 28))
-                        .corner_radius(egui::CornerRadius::same(13))
-                        .inner_margin(egui::Margin::same(3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for (page, label, width, icon) in [
-                                    (Page::Library, "Library", 84., library_icon.as_ref()),
-                                    (
-                                        Page::Showcase,
-                                        "Animation Studio",
-                                        132.,
-                                        studio_icon.as_ref(),
-                                    ),
-                                ] {
-                                    let response = navigation_segment(
-                                        ui,
-                                        self.page == page,
-                                        label,
-                                        icon,
-                                        width,
-                                        self.prefs.accent,
-                                    );
-                                    if response.clicked() || response.changed() {
-                                        self.page = page;
-                                    }
-                                }
-                            });
-                        });
-                    ui.add_space(4.);
-                    ui.separator();
-                    if self.playing {
-                        ui.colored_label(
-                            self.prefs.accent.color(),
-                            format!("Playing · {:.0}%", self.progress * 100.),
-                        );
-                    } else {
-                        ui.weak(&self.notice);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let settings = navigation_segment(
-                            ui,
-                            self.page == Page::Settings,
-                            "Settings",
-                            settings_icon.as_ref(),
-                            96.,
-                            self.prefs.accent,
-                        );
-                        if settings.clicked() || settings.changed() {
-                            self.page = if self.page == Page::Settings {
-                                Page::Library
-                            } else {
-                                Page::Settings
-                            };
-                        }
-                    });
-                });
-            });
         if self.page != Page::Settings {
             egui::SidePanel::left("sidebar")
-                .default_width(176.)
+                .default_width(188.)
                 .min_width(140.)
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
@@ -1772,6 +1804,7 @@ impl eframe::App for App {
             Page::Showcase => self.studio(ui),
             Page::Settings => self.settings(ui),
         });
+        self.toast(ctx);
         theme::resize_border(ctx);
         if self.playing {
             ctx.request_repaint();

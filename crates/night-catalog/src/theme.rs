@@ -65,6 +65,36 @@ pub fn apply(
     ctx.set_style(s);
 }
 
+/// Prefer the platform's own interface typeface, read from the local system.
+/// The bundled fonts stay as fallbacks, and are used alone if none is found.
+pub fn load_system_font(ctx: &egui::Context) {
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/SFNS.ttf"]
+    } else if cfg!(windows) {
+        &["C:\\Windows\\Fonts\\segoeui.ttf"]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        ]
+    };
+    let Some(bytes) = candidates.iter().find_map(|path| std::fs::read(path).ok()) else {
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("system".into(), egui::FontData::from_owned(bytes).into());
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "system".into());
+    ctx.set_fonts(fonts);
+}
+
 /// Keyboard focus indicator for the custom-painted controls.
 pub fn focus_ring(ui: &egui::Ui, response: &egui::Response, rect: Rect, radius: u8) {
     if response.has_focus() {
