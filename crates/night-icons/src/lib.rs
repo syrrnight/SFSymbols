@@ -398,8 +398,8 @@ impl Default for Style {
             scale: Scale::Medium,
             mode: Mode::Monochrome,
             tint: [242, 242, 247, 255],
-            accent: [10, 132, 255, 255],
-            tertiary: [100, 210, 255, 255],
+            accent: [193, 18, 31, 255],
+            tertiary: [255, 91, 97, 255],
         }
     }
 }
