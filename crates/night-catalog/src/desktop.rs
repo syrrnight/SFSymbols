@@ -23,7 +23,7 @@ impl Default for Prefs {
         Self {
             favorites: HashSet::new(),
             tile: 112.,
-            macos_window_controls: false,
+            macos_window_controls: cfg!(target_os = "macos"),
         }
     }
 }
@@ -54,7 +54,6 @@ struct App {
     glyphs: HashMap<(usize, Weight, Scale), Glyph>,
     live: Vec<TextureHandle>,
     notice: String,
-    custom_titlebar_active: bool,
 }
 fn rgb(a: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(a[0], a[1], a[2], a[3])
@@ -94,6 +93,46 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
         FontId::proportional(14.),
         ui.visuals().text_color(),
     );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+fn navigation_segment(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    width: f32,
+) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, 32.), Sense::click());
+    if response.clicked()
+        || (response.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Space) || input.key_pressed(egui::Key::Enter)
+            }))
+    {
+        response.mark_changed();
+    }
+    let fill = if selected {
+        BLOOD_RED
+    } else if response.hovered() {
+        Color32::from_rgb(42, 43, 48)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(10), fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.),
+        if selected {
+            Color32::WHITE
+        } else {
+            ui.visuals().text_color()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+    });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 fn texture(ctx: &egui::Context, name: &str, pixels: &[u8], size: usize) -> TextureHandle {
@@ -166,7 +205,6 @@ impl App {
             glyphs: HashMap::new(),
             live: vec![],
             notice: String::new(),
-            custom_titlebar_active: false,
         };
         a.theme(&cc.egui_ctx);
         a.refresh();
@@ -262,7 +300,7 @@ impl App {
     }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.add_space(10.);
+            ui.add_space(12.);
             if self.prefs.macos_window_controls {
                 Self::traffic_light(
                     ui,
@@ -285,32 +323,93 @@ impl App {
                     Color32::from_rgb(40, 201, 64),
                     egui::ViewportCommand::Maximized(!maximized),
                 );
-                ui.add_space(10.);
-            } else if cfg!(target_os = "macos") {
-                ui.add_space(62.);
+                ui.add_space(14.);
             }
-            if cfg!(target_os = "macos") || self.prefs.macos_window_controls {
-                let title = ui.add(
-                    egui::Label::new(RichText::new("SFSymbols").size(19.).strong()).sense(
-                        if self.prefs.macos_window_controls {
-                            Sense::click_and_drag()
-                        } else {
-                            Sense::hover()
-                        },
-                    ),
-                );
-                if title.drag_started() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                ui.add_space(12.);
+            let title = ui.add(
+                egui::Label::new(RichText::new("SFSymbols").size(18.).strong())
+                    .sense(Sense::click_and_drag()),
+            );
+            if title.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            ui.selectable_value(&mut self.page, Page::Library, "Library");
-            ui.selectable_value(&mut self.page, Page::Showcase, "Animation Studio");
+            if title.double_clicked() {
+                let maximized = ui
+                    .ctx()
+                    .input(|input| input.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+            ui.add_space(18.);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(23, 24, 28))
+                .corner_radius(egui::CornerRadius::same(13))
+                .inner_margin(egui::Margin::same(3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (page, label, width) in [
+                            (Page::Library, "Library", 84.),
+                            (Page::Showcase, "Animation Studio", 132.),
+                        ] {
+                            let selected = self.page == page;
+                            let response = navigation_segment(ui, selected, label, width);
+                            if response.clicked() || response.changed() {
+                                self.page = page;
+                            }
+                        }
+                    });
+                });
+            ui.add_space(10.);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.selectable_value(&mut self.page, Page::Settings, "Settings");
+                if !self.prefs.macos_window_controls {
+                    Self::window_control_button(ui, "Close", "×", egui::ViewportCommand::Close);
+                    let maximized = ui
+                        .ctx()
+                        .input(|input| input.viewport().maximized.unwrap_or(false));
+                    Self::window_control_button(
+                        ui,
+                        if maximized { "Restore" } else { "Maximize" },
+                        if maximized { "❐" } else { "□" },
+                        egui::ViewportCommand::Maximized(!maximized),
+                    );
+                    Self::window_control_button(
+                        ui,
+                        "Minimize",
+                        "−",
+                        egui::ViewportCommand::Minimized(true),
+                    );
+                }
+                ui.add_space(8.);
                 ui.weak(format!("{} symbols", self.catalog.icons.len()));
             });
         });
+    }
+    fn window_control_button(
+        ui: &mut egui::Ui,
+        label: &str,
+        glyph: &str,
+        command: egui::ViewportCommand,
+    ) {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(42., 34.), Sense::click());
+        let fill = if response.hovered() && label == "Close" {
+            Color32::from_rgb(190, 34, 44)
+        } else if response.hovered() {
+            Color32::from_rgb(53, 54, 60)
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(15.),
+            ui.visuals().text_color(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        if response.on_hover_text(label).clicked() {
+            ui.ctx().send_viewport_cmd(command);
+        }
     }
     fn traffic_light(
         ui: &mut egui::Ui,
@@ -556,7 +655,7 @@ impl App {
                     &mut self.prefs.macos_window_controls,
                     "macOS window controls",
                 );
-                ui.weak("Use native controls, or show macOS traffic lights in a seamless title bar.");
+                ui.weak("Switch on for macOS traffic lights; switch off for integrated window controls.");
                 if response.changed() {
                     ui.ctx().request_repaint();
                 }
@@ -905,11 +1004,6 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.live.clear();
-        let custom_titlebar = self.prefs.macos_window_controls;
-        if self.custom_titlebar_active != custom_titlebar {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!custom_titlebar));
-            self.custom_titlebar_active = custom_titlebar;
-        }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
@@ -926,23 +1020,45 @@ impl eframe::App for App {
             }
         }
         egui::TopBottomPanel::top("toolbar")
-            .frame(egui::Frame::new().fill(Color32::from_rgb(17, 18, 22)))
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(17, 18, 22))
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
+            )
             .show(ctx, |ui| {
-                ui.add_space(7.);
                 self.toolbar(ui);
-                ui.add_space(7.);
             });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.weak("By night");
-                ui.separator();
-                if self.playing {
-                    ui.colored_label(BLOOD_RED, format!("Playing · {:.0}%", self.progress * 100.));
-                } else {
-                    ui.weak(&self.notice);
-                }
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(17, 18, 22))
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("By night").size(15.).strong());
+                    ui.separator();
+                    if self.playing {
+                        ui.colored_label(
+                            BLOOD_RED,
+                            format!("Playing · {:.0}%", self.progress * 100.),
+                        );
+                    } else {
+                        ui.weak(&self.notice);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let settings =
+                            navigation_segment(ui, self.page == Page::Settings, "Settings", 96.);
+                        if settings.clicked() || settings.changed() {
+                            self.page = if self.page == Page::Settings {
+                                Page::Library
+                            } else {
+                                Page::Settings
+                            };
+                        }
+                    });
+                });
             });
-        });
         if self.page != Page::Settings {
             egui::SidePanel::left("sidebar")
                 .default_width(176.)
@@ -979,9 +1095,7 @@ pub fn run() -> eframe::Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1360., 850.])
                 .with_min_inner_size([900., 580.])
-                .with_fullsize_content_view(true)
-                .with_title_shown(false)
-                .with_titlebar_shown(false)
+                .with_decorations(false)
                 .with_icon(app_icon())
                 // Keep the old storage identity so favorites survive the rename.
                 .with_app_id("sficons-by-night"),
