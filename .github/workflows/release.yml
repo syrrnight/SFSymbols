@@ -94,12 +94,13 @@ jobs:
     needs: draft
     permissions:
       contents: write
-    runs-on: macos-15
+    # Each build on its own architecture's runner: arm64 runners are often short of capacity.
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, label: AppleSilicon-arm64, arch: arm64 }
-          - { target: x86_64-apple-darwin, label: Intel-x64, arch: x86_64 }
+          - { target: aarch64-apple-darwin, label: AppleSilicon-arm64, arch: arm64, runner: macos-15 }
+          - { target: x86_64-apple-darwin, label: Intel-x64, arch: x86_64, runner: macos-15-intel }
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -113,12 +114,7 @@ jobs:
           hdiutil attach "dist/SFSymbols-$VERSION-macOS-${{ matrix.label }}.dmg" -mountpoint "$mount" -nobrowse
           bin="$mount/SFSymbols.app/Contents/MacOS/sfsymbols"
           test "$(lipo -archs "$bin")" = "${{ matrix.arch }}"
-          # Intel binaries run under Rosetta on this runner, when it is present.
-          if [ "${{ matrix.arch }}" = arm64 ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
-            "$bin" --version | grep "1.0.0 (build 1"
-          else
-            echo "::notice::Intel binary built but not executed (no Rosetta)"
-          fi
+          "$bin" --version | grep "1.0.0 (build 1"
           hdiutil detach "$mount"
       - run: gh release upload "v$VERSION" dist/*.dmg --clobber
 
