@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Icons — app icon</title>
+  <desc>Layered blue icon tiles on a softly lit cool silver squircle. All artwork is vector geometry and gradients.</desc>
+  <defs>
+    <linearGradient id="background" x1="225" y1="0" x2="795" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FBFDFF"/><stop offset=".49" stop-color="#E5EDFA"/><stop offset="1" stop-color="#BCCCE8"/>
+    </linearGradient>
+    <radialGradient id="ambient" cx="0" cy="0" r="1" gradientTransform="translate(280 106) rotate(49) scale(875 720)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity=".82"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="250" y1="30" x2="785" y2="1000" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/><stop offset=".4" stop-color="#FFFFFF" stop-opacity=".42"/><stop offset="1" stop-color="#849BC6" stop-opacity=".5"/>
+    </linearGradient>
+    <radialGradient id="ground-shadow" cx="0" cy="0" r="1" gradientTransform="translate(536 778) scale(371 107)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#294A8B" stop-opacity=".27"/><stop offset=".52" stop-color="#294A8B" stop-opacity=".12"/><stop offset="1" stop-color="#294A8B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="back" x1="342" y1="192" x2="793" y2="699" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D3EBFF"/><stop offset=".45" stop-color="#8CBDF9"/><stop offset="1" stop-color="#527DDA"/>
+    </linearGradient>
+    <linearGradient id="back-rim" x1="330" y1="186" x2="794" y2="702" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F4FCFF"/><stop offset=".46" stop-color="#B2D6FF"/><stop offset="1" stop-color="#4164BB"/>
+    </linearGradient>
+    <linearGradient id="front-edge" x1="246" y1="276" x2="681" y2="808" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#87D1FF"/><stop offset=".42" stop-color="#2B80F1"/><stop offset="1" stop-color="#1643B4"/>
+    </linearGradient>
+    <linearGradient id="front" x1="245" y1="274" x2="695" y2="781" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#72CBFF"/><stop offset=".29" stop-color="#369BFF"/><stop offset=".68" stop-color="#2867E8"/><stop offset="1" stop-color="#294BCD"/>
+    </linearGradient>
+    <radialGradient id="front-light" cx="0" cy="0" r="1" gradientTransform="translate(284 303) rotate(50) scale(532 468)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B8ECFF" stop-opacity=".43"/><stop offset="1" stop-color="#B8ECFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="front-rim" x1="254" y1="271" x2="700" y2="779" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D1F1FF" stop-opacity=".93"/><stop offset=".45" stop-color="#96D6FF" stop-opacity=".48"/><stop offset="1" stop-color="#163BAA" stop-opacity=".7"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2=".72" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#D6E9FF"/>
+    </linearGradient>
+    <linearGradient id="glyph-rim" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#C2DFFF"/>
+    </linearGradient>
+    <path id="squircle" d="M512 0C739 0 865 0 944.5 79.5S1024 285 1024 512s0 353-79.5 432.5S739 1024 512 1024s-353 0-432.5-79.5S0 739 0 512 0 159 79.5 79.5 285 0 512 0Z"/>
+    <clipPath id="clip"><use href="#squircle"/></clipPath>
+    <path id="tile" d="M140 0H380C479 0 520 41 520 140V380C520 479 479 520 380 520H140C41 520 0 479 0 380V140C0 41 41 0 140 0Z"/>
+    <path id="small-tile" d="M38 0H94Q132 0 132 38V94Q132 132 94 132H38Q0 132 0 94V38Q0 0 38 0Z"/>
+  </defs>
+  <!-- Background and subtle perimeter highlight -->
+  <use href="#squircle" fill="url(#background)"/>
+  <use href="#squircle" fill="url(#ambient)"/>
+  <g clip-path="url(#clip)"><use href="#squircle" stroke="url(#rim)" stroke-width="5"/></g>
+  <!-- Broad, soft contact shadow, without raster effects -->
+  <ellipse cx="536" cy="778" rx="371" ry="107" fill="url(#ground-shadow)"/>
+  <!-- Rear icon tile -->
+  <g fill="#35589D">
+    <use href="#tile" x="299" y="213" opacity=".045" transform="translate(-12 -12) translate(0 0) scale(1.023)"/>
+    <use href="#tile" x="297" y="211" opacity=".065"/>
+    <use href="#tile" x="291" y="206" opacity=".10"/>
+  </g>
+  <use href="#tile" x="286" y="194" fill="#6C98E3"/>
+  <path d="M426 182H666C765 182 806 223 806 322V562C806 661 765 702 666 702H426C327 702 286 661 286 562V322C286 223 327 182 426 182Z" fill="url(#back)" stroke="url(#back-rim)" stroke-width="2.5"/>
+  <!-- Front tile shadow and dimensional lower edge -->
+  <g fill="#244897">
+    <use href="#tile" x="219" y="305" opacity=".035" transform="translate(-14 -14) scale(1.035)"/>
+    <use href="#tile" x="219" y="299" opacity=".065" transform="translate(-5 -5) scale(1.015)"/>
+    <use href="#tile" x="218" y="293" opacity=".11"/>
+    <use href="#tile" x="213" y="288" opacity=".13"/>
+  </g>
+  <path d="M349 286H589C688 286 729 327 729 426V666C729 765 688 806 589 806H349C250 806 209 765 209 666V426C209 327 250 286 349 286Z" fill="url(#front-edge)"/>
+  <path d="M349 267H589C688 267 729 308 729 407V647C729 746 688 787 589 787H349C250 787 209 746 209 647V407C209 308 250 267 349 267Z" fill="url(#front)"/>
+  <path d="M349 267H589C688 267 729 308 729 407V647C729 746 688 787 589 787H349C250 787 209 746 209 647V407C209 308 250 267 349 267Z" fill="url(#front-light)" stroke="url(#front-rim)" stroke-width="3"/>
+  <!-- Four evenly spaced app glyphs, each with a restrained bevel -->
+  <g fill="#1648B6" opacity=".27">
+    <use href="#small-tile" x="324" y="387"/><use href="#small-tile" x="482" y="387"/>
+    <use href="#small-tile" x="324" y="545"/><use href="#small-tile" x="482" y="545"/>
+  </g>
+  <g fill="url(#glyph)" stroke="url(#glyph-rim)" stroke-width="1.5">
+    <use href="#small-tile" x="324" y="382"/><use href="#small-tile" x="482" y="382"/>
+    <use href="#small-tile" x="324" y="540"/><use href="#small-tile" x="482" y="540"/>
+  </g>
+</svg>

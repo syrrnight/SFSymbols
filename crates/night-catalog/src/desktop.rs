@@ -79,6 +79,17 @@ fn rest() -> Motion {
         ..Motion::default()
     }
 }
+fn app_icon() -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/app-icon.png"))
+        .expect("embedded app icon is a valid PNG")
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    }
+}
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut prefs: Prefs = cc
@@ -378,7 +389,6 @@ impl App {
         ui.add(egui::Slider::new(&mut self.motion.delay, 0.0..=0.75).text("Layer delay"));
         ui.checkbox(&mut self.motion.spring, "Spring physics");
         ui.checkbox(&mut self.motion.reverse_order, "Reverse layer order");
-        ui.checkbox(&mut self.repeat, "Loop playback");
         if matches!(self.motion.effect, Effect::Replace | Effect::MagicReplace) {
             ui.label("Replacement symbol");
             if ui.text_edit_singleline(&mut self.target_query).changed() {
@@ -403,39 +413,55 @@ impl App {
     }
     fn playback_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if self.playing { "Pause" } else { "Play" })
-                .clicked()
-            {
+            let label = if self.playing {
+                "Ⅱ  Pause"
+            } else {
+                "▶  Play"
+            };
+            let primary = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+                .fill(Color32::from_rgb(10, 132, 255))
+                .min_size(Vec2::new(104., 36.));
+            if ui.add(primary).clicked() {
                 if !self.playing && self.progress >= 1. {
                     self.progress = 0.;
                 }
                 self.playing = !self.playing;
                 self.last = Instant::now();
+                self.notice = if self.playing {
+                    "Animation playing".into()
+                } else {
+                    "Animation paused".into()
+                };
                 ui.ctx().request_repaint();
             }
-            if ui.button("Replay").clicked() {
+            if ui
+                .button("Replay")
+                .on_hover_text("Play again from the beginning")
+                .clicked()
+            {
                 self.progress = 0.;
                 self.playing = true;
                 self.last = Instant::now();
+                self.notice = "Animation replaying".into();
                 ui.ctx().request_repaint();
             }
             if ui.button("Reset").clicked() {
                 self.playing = false;
                 self.progress = 0.;
+                self.notice = "Animation reset".into();
                 ui.ctx().request_repaint();
             }
             ui.checkbox(&mut self.repeat, "Loop");
         });
-        if ui
-            .add(
-                egui::Slider::new(&mut self.progress, 0.0..=1.0)
-                    .text("Timeline")
-                    .fixed_decimals(2),
-            )
-            .changed()
+        let timeline = ui.add(
+            egui::Slider::new(&mut self.progress, 0.0..=1.0)
+                .text("Timeline")
+                .fixed_decimals(2),
+        );
+        if timeline.dragged() || timeline.clicked() || (timeline.changed() && timeline.has_focus())
         {
             self.playing = false;
+            self.notice = "Animation paused".into();
         }
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
@@ -696,16 +722,15 @@ impl App {
                             };
                             ui.painter().rect_filled(r, 10., color);
                             let name = self.catalog.icons[id].name;
-                            if let Some(t) = self.thumb(ui.ctx(), id) {
-                                let side = (h - 28.).min(w - 12.);
-                                preview(
-                                    ui.painter(),
-                                    Rect::from_center_size(
-                                        Pos2::new(r.center().x, r.top() + side / 2. + 4.),
-                                        Vec2::splat(side),
-                                    ),
-                                    &t,
-                                );
+                            let side = (h - 28.).min(w - 12.);
+                            let icon_rect = Rect::from_center_size(
+                                Pos2::new(r.center().x, r.top() + side / 2. + 4.),
+                                Vec2::splat(side),
+                            );
+                            if selected && (self.playing || self.progress > 0.) {
+                                self.frame(ui, icon_rect, id, self.motion, self.progress);
+                            } else if let Some(t) = self.thumb(ui.ctx(), id) {
+                                preview(ui.painter(), icon_rect, &t);
                                 self.live.push(t);
                             }
                             let cap = ((w - 14.) / 5.6).max(3.) as usize;
@@ -833,9 +858,16 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar(ui));
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.weak("Local outline catalog • independent viewer");
+                ui.weak("By night");
                 ui.separator();
-                ui.weak(&self.notice);
+                if self.playing {
+                    ui.colored_label(
+                        Color32::from_rgb(10, 132, 255),
+                        format!("Playing · {:.0}%", self.progress * 100.),
+                    );
+                } else {
+                    ui.weak(&self.notice);
+                }
             });
         });
         if self.page != Page::Settings {
@@ -849,7 +881,9 @@ impl eframe::App for App {
                 .default_width(290.)
                 .min_width(250.)
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+                    egui::ScrollArea::vertical()
+                        .id_salt("inspector-scroll-v2")
+                        .show(ui, |ui| self.inspector(ui));
                 });
         }
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
@@ -858,7 +892,7 @@ impl eframe::App for App {
             Page::Settings => self.settings(ui),
         });
         if self.playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            ctx.request_repaint();
         }
     }
     fn save(&mut self, s: &mut dyn eframe::Storage) {
@@ -872,6 +906,7 @@ pub fn run() -> eframe::Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1360., 850.])
                 .with_min_inner_size([900., 580.])
+                .with_icon(app_icon())
                 // Keep the old storage identity so favorites survive the rename.
                 .with_app_id("sficons-by-night"),
             ..Default::default()
