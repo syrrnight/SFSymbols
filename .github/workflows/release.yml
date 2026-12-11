@@ -97,6 +97,8 @@ jobs:
     # Both build on Intel runners: macos-15 (arm64) runners were never acquired.
     runs-on: ${{ matrix.runner }}
     strategy:
+      # One at a time: with both queued together neither was given a runner.
+      max-parallel: 1
       matrix:
         include:
           - { target: aarch64-apple-darwin, label: AppleSilicon-arm64, arch: arm64, runner: macos-15-intel }
