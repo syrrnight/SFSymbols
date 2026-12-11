@@ -80,6 +80,8 @@ enum Page {
 }
 struct App {
     catalog: Catalog,
+    icon_indices: HashMap<&'static str, usize>,
+    logo: TextureHandle,
     prefs: Prefs,
     page: Page,
     category: usize,
@@ -204,6 +206,116 @@ fn navigation_segment(
     });
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+fn action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<&TextureHandle>,
+    enabled: bool,
+) -> egui::Response {
+    let button = if let Some(icon) = icon {
+        egui::Button::image_and_text((icon.id(), Vec2::splat(15.)), label)
+            .image_tint_follows_text_color(true)
+    } else {
+        egui::Button::new(label)
+    }
+    .corner_radius(egui::CornerRadius::same(10))
+    .min_size(Vec2::new(0., 36.));
+    ui.add_enabled(enabled, button)
+}
+fn sidebar_icon_names(label: &str) -> &'static [&'static str] {
+    match label {
+        "All Symbols" => &["square.grid.2x2", "square.grid.2x2.fill"],
+        "Favorites" => &["star.fill", "star"],
+        "What's New" => &["sparkles", "clock.badge"],
+        "Draw" => &["pencil.tip", "pencil"],
+        "Variable" => &["slider.horizontal.3", "slider.horizontal"],
+        "Multicolor" => &["paintpalette.fill", "paintpalette"],
+        "Communication" => &["bubble.left.and.bubble.right.fill", "bubble.left.fill"],
+        "Weather" => &["cloud.sun.fill", "cloud.sun"],
+        "Maps" => &["map.fill", "map"],
+        "Objects & Tools" => &["wrench.and.screwdriver.fill", "wrench.and.screwdriver"],
+        "Devices" => &["desktopcomputer", "iphone"],
+        "Camera & Photos" => &["camera.fill", "camera"],
+        "Gaming" => &["gamecontroller.fill", "gamecontroller"],
+        "Connectivity" => &["antenna.radiowaves.left.and.right", "wifi"],
+        "Transportation" => &["tram.fill", "car.fill"],
+        "Automotive" => &["steeringwheel", "car.fill"],
+        "Accessibility" => &["accessibility", "figure.roll"],
+        "Privacy & Security" => &["lock.shield.fill", "lock.fill"],
+        "Human" => &["person.fill", "person"],
+        "Home" => &["house.fill", "house"],
+        "Fitness" => &["figure.run", "figure.walk"],
+        "Nature" => &["leaf.fill", "leaf"],
+        "Editing" => &["slider.horizontal.3", "pencil"],
+        "Text Formatting" => &["textformat", "text.alignleft"],
+        "Media" => &["play.rectangle.fill", "play.fill"],
+        "Keyboard" => &["keyboard.fill", "keyboard"],
+        "Commerce" => &["cart.fill", "bag.fill"],
+        "Time" => &["clock.fill", "clock"],
+        "Health" => &["heart.fill", "cross.case.fill"],
+        "Shapes" => &["square.on.circle.fill", "square.grid.2x2"],
+        "Arrows" => &["arrow.up.left.and.arrow.down.right", "arrow.right"],
+        _ => &["square.grid.2x2"],
+    }
+}
+fn sidebar_item(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    icon: Option<&TextureHandle>,
+    accent: Accent,
+) -> egui::Response {
+    let (rect, mut response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.), Sense::click());
+    let activate = response.clicked()
+        || (response.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Space) || input.key_pressed(egui::Key::Enter)
+            }));
+    if activate {
+        response.mark_changed();
+    }
+    let fill = if selected {
+        accent.selection_fill()
+    } else if response.hovered() {
+        Color32::from_rgb(34, 35, 41)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(8), fill);
+    let text_color = if selected {
+        accent.color()
+    } else {
+        ui.visuals().text_color()
+    };
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 16., rect.center().y),
+            Vec2::splat(16.),
+        );
+        ui.painter().image(
+            icon.id(),
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            text_color,
+        );
+    }
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.), text_color);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 38., rect.center().y - galley.size().y / 2.),
+        galley,
+        text_color,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+    });
+    response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
 fn accent_choice(ui: &mut egui::Ui, selected: bool, accent: Accent, label: &str) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(Vec2::new(124., 36.), Sense::click());
     if response.clicked()
@@ -270,6 +382,17 @@ fn app_icon() -> egui::IconData {
         height,
     }
 }
+fn app_logo(ctx: &egui::Context) -> TextureHandle {
+    let image = image::load_from_memory(include_bytes!("../assets/app-icon.png"))
+        .expect("embedded app icon is a valid PNG")
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    ctx.load_texture(
+        "app-logo",
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        TextureOptions::LINEAR,
+    )
+}
 #[cfg(target_os = "windows")]
 #[link(name = "dwmapi")]
 extern "system" {
@@ -309,6 +432,13 @@ impl App {
             .unwrap_or_default();
         prefs.tile = prefs.tile.clamp(104., 168.);
         let catalog = Catalog::new();
+        let logo = app_logo(&cc.egui_ctx);
+        let icon_indices = catalog
+            .icons
+            .iter()
+            .enumerate()
+            .map(|(index, icon)| (icon.name, index))
+            .collect();
         let find = |name: &str| {
             catalog
                 .icons
@@ -320,6 +450,8 @@ impl App {
         let target = find("bell.slash.fill");
         let mut a = Self {
             catalog,
+            icon_indices,
+            logo,
             prefs,
             page: Page::Library,
             category: 0,
@@ -349,8 +481,8 @@ impl App {
     fn theme(&mut self, ctx: &egui::Context) {
         let accent = self.prefs.accent;
         let mut s = (*ctx.style()).clone();
-        s.spacing.item_spacing = Vec2::new(10., 10.);
-        s.spacing.button_padding = Vec2::new(12., 8.);
+        s.spacing.item_spacing = Vec2::new(12., 12.);
+        s.spacing.button_padding = Vec2::new(14., 9.);
         s.visuals = egui::Visuals::dark();
         let v = &mut s.visuals;
         v.override_text_color = Some(Color32::from_rgb(232, 232, 238));
@@ -412,12 +544,10 @@ impl App {
         Some(t)
     }
     fn symbol_thumb(&mut self, ctx: &egui::Context, names: &[&str]) -> Option<TextureHandle> {
-        let id = names.iter().find_map(|name| {
-            self.catalog
-                .icons
-                .iter()
-                .position(|icon| icon.name == *name)
-        })?;
+        let id = names
+            .iter()
+            .find_map(|name| self.icon_indices.get(name).copied())
+            .or_else(|| self.icon_indices.get("square.grid.2x2").copied())?;
         self.thumb(ctx, id)
     }
     fn section_title(ui: &mut egui::Ui, label: &str, icon: Option<&TextureHandle>, size: f32) {
@@ -455,12 +585,6 @@ impl App {
         self.live.push(t);
     }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let library_icon =
-            self.symbol_thumb(ui.ctx(), &["square.grid.2x2", "square.grid.2x2.fill"]);
-        let studio_icon = self.symbol_thumb(
-            ui.ctx(),
-            &["sparkles", "play.rectangle.fill", "play.rectangle"],
-        );
         ui.horizontal(|ui| {
             ui.add_space(12.);
             if self.prefs.macos_window_controls {
@@ -487,14 +611,21 @@ impl App {
                 );
                 ui.add_space(14.);
             }
-            let title = ui.add(
-                egui::Label::new(RichText::new("SFSymbols").size(18.).strong())
-                    .sense(Sense::click_and_drag()),
+            let (logo_rect, logo_response) =
+                ui.allocate_exact_size(Vec2::splat(28.), Sense::click_and_drag());
+            ui.painter().image(
+                self.logo.id(),
+                logo_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                Color32::WHITE,
             );
-            if title.drag_started() {
+            logo_response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "SFSymbols")
+            });
+            if logo_response.drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            if title.double_clicked() {
+            if logo_response.double_clicked() {
                 let maximized = ui
                     .ctx()
                     .input(|input| input.viewport().maximized.unwrap_or(false));
@@ -502,36 +633,6 @@ impl App {
                     .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
             ui.add_space(18.);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(23, 24, 28))
-                .corner_radius(egui::CornerRadius::same(13))
-                .inner_margin(egui::Margin::same(3))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (page, label, width) in [
-                            (Page::Library, "Library", 84.),
-                            (Page::Showcase, "Animation Studio", 132.),
-                        ] {
-                            let selected = self.page == page;
-                            let icon = match page {
-                                Page::Library => library_icon.as_ref(),
-                                Page::Showcase => studio_icon.as_ref(),
-                                Page::Settings => None,
-                            };
-                            let response = navigation_segment(
-                                ui,
-                                selected,
-                                label,
-                                icon,
-                                width,
-                                self.prefs.accent,
-                            );
-                            if response.clicked() || response.changed() {
-                                self.page = page;
-                            }
-                        }
-                    });
-                });
             ui.add_space(10.);
             // Leave a real, flexible hit area between navigation and controls:
             // frameless windows have no native titlebar drag surface.
@@ -644,6 +745,9 @@ impl App {
         }
     }
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let all_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
+        let favorites_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("Favorites"));
+        ui.spacing_mut().item_spacing.y = 6.;
         ui.add_space(12.);
         ui.label(
             RichText::new("Browse")
@@ -651,22 +755,28 @@ impl App {
                 .strong()
                 .color(Color32::GRAY),
         );
-        if ui
-            .selectable_label(!self.only_favorites && self.category == 0, "All Symbols")
-            .clicked()
-        {
+        let all_symbols = sidebar_item(
+            ui,
+            !self.only_favorites && self.category == 0,
+            "All Symbols",
+            all_icon.as_ref(),
+            self.prefs.accent,
+        );
+        if all_symbols.clicked() || all_symbols.changed() {
             self.category = 0;
             self.only_favorites = false;
             self.page = Page::Library;
             self.refresh();
         }
-        if ui
-            .selectable_label(
-                self.only_favorites,
-                format!("Favorites  ·  {}", self.prefs.favorites.len()),
-            )
-            .clicked()
-        {
+        let favorite_label = format!("Favorites  ·  {}", self.prefs.favorites.len());
+        let favorites = sidebar_item(
+            ui,
+            self.only_favorites,
+            &favorite_label,
+            favorites_icon.as_ref(),
+            self.prefs.accent,
+        );
+        if favorites.clicked() || favorites.changed() {
             self.category = 0;
             self.only_favorites = true;
             self.page = Page::Library;
@@ -680,10 +790,10 @@ impl App {
                 .color(Color32::GRAY),
         );
         for (i, n) in categories().lines().enumerate().skip(1) {
-            if ui
-                .selectable_label(!self.only_favorites && self.category == i, n)
-                .clicked()
-            {
+            let icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names(n));
+            let selected = !self.only_favorites && self.category == i;
+            let response = sidebar_item(ui, selected, n, icon.as_ref(), self.prefs.accent);
+            if response.clicked() || response.changed() {
                 self.category = i;
                 self.only_favorites = false;
                 self.page = Page::Library;
@@ -707,7 +817,7 @@ impl App {
                     ui.selectable_value(&mut self.style.weight, w, format!("{w:?}"));
                 }
             });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for s in Scale::ALL {
                 ui.selectable_value(&mut self.style.scale, s, format!("{s:?}"));
             }
@@ -777,19 +887,26 @@ impl App {
         }
     }
     fn playback_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let label = if self.playing {
-                "Ⅱ  Pause"
+        let play_icon = if self.playing {
+            self.symbol_thumb(ui.ctx(), &["pause.fill"])
+        } else {
+            self.symbol_thumb(ui.ctx(), &["play.fill"])
+        };
+        let replay_icon = self.symbol_thumb(
+            ui.ctx(),
+            &["arrow.counterclockwise", "arrow.uturn.backward"],
+        );
+        ui.horizontal_wrapped(|ui| {
+            let label = if self.playing { "Pause" } else { "Play" };
+            let primary = if let Some(icon) = play_icon.as_ref() {
+                egui::Button::image_and_text((icon.id(), Vec2::splat(15.)), label)
+                    .image_tint_follows_text_color(true)
             } else {
-                "▶  Play"
-            };
-            let primary = egui::Button::new(
-                RichText::new(label)
-                    .strong()
-                    .color(self.prefs.accent.on_color()),
-            )
+                egui::Button::new(label)
+            }
+            .corner_radius(egui::CornerRadius::same(11))
             .fill(self.prefs.accent.color())
-            .min_size(Vec2::new(110., 36.));
+            .min_size(Vec2::new(104., 36.));
             if ui.add(primary).clicked() {
                 if !self.playing && self.progress >= 1. {
                     self.progress = 0.;
@@ -803,8 +920,7 @@ impl App {
                 };
                 ui.ctx().request_repaint();
             }
-            if ui
-                .button("↻")
+            if action_button(ui, "Replay", replay_icon.as_ref(), true)
                 .on_hover_text("Play again from the beginning")
                 .clicked()
             {
@@ -814,7 +930,7 @@ impl App {
                 self.notice = "Animation replaying".into();
                 ui.ctx().request_repaint();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.allocate_ui(Vec2::new(86., 36.), |ui| {
                 switch(ui, &mut self.repeat, "Loop", self.prefs.accent);
             });
         });
@@ -835,6 +951,7 @@ impl App {
         let settings_icon = self.symbol_thumb(ui.ctx(), &["gearshape.fill", "gearshape", "gear"]);
         let accent_icon = self.symbol_thumb(ui.ctx(), &["paintpalette.fill", "paintpalette"]);
         let window_icon = self.symbol_thumb(ui.ctx(), &["macwindow", "rectangle.on.rectangle"]);
+        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(24.);
             Self::section_title(ui, "Settings", settings_icon.as_ref(), 28.);
@@ -919,7 +1036,9 @@ impl App {
                             .code_editor()
                             .interactive(false),
                     );
-                    if ui.button("Copy MCP configuration").clicked() {
+                    if action_button(ui, "Copy MCP configuration", copy_icon.as_ref(), true)
+                        .clicked()
+                    {
                         ui.ctx().copy_text(config);
                         self.notice = "MCP configuration copied".into();
                     }
@@ -962,13 +1081,22 @@ impl App {
             );
         }
         let favorite = self.prefs.favorites.contains(name);
-        if ui
-            .button(if favorite {
+        let favorite_icon = if favorite {
+            self.symbol_thumb(ui.ctx(), &["star.slash.fill", "star.fill"])
+        } else {
+            self.symbol_thumb(ui.ctx(), &["star.fill", "star"])
+        };
+        if action_button(
+            ui,
+            if favorite {
                 "Remove from favorites"
             } else {
                 "Add to favorites"
-            })
-            .clicked()
+            },
+            favorite_icon.as_ref(),
+            true,
+        )
+        .clicked()
         {
             if favorite {
                 self.prefs.favorites.remove(name);
@@ -1007,13 +1135,15 @@ impl App {
             });
             ui.separator();
         }
-        if ui.button("Copy symbol name").clicked() {
+        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
+        if action_button(ui, "Copy symbol name", copy_icon.as_ref(), true).clicked() {
             ui.ctx().copy_text(name.into());
         }
-        if ui
-            .add_enabled(!restricted, egui::Button::new("Copy SVG"))
-            .clicked()
-        {
+        let svg_icon = self.symbol_thumb(
+            ui.ctx(),
+            &["curlybraces", "chevron.left.forwardslash.chevron.right"],
+        );
+        if action_button(ui, "Copy SVG", svg_icon.as_ref(), !restricted).clicked() {
             let style = self.style;
             if let Some(g) = self.get_glyph(self.selected) {
                 ui.ctx().copy_text(g.svg(style, 128));
@@ -1050,6 +1180,10 @@ impl App {
         });
         ui.add_space(6.);
         let search_icon = self.symbol_thumb(ui.ctx(), &["magnifyingglass"]);
+        let browse_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
+        let clear_icon = self.symbol_thumb(ui.ctx(), &["xmark.circle.fill", "xmark"]);
+        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
+        let studio_icon = self.symbol_thumb(ui.ctx(), &["sparkles", "play.rectangle.fill"]);
         let (changed, cleared) = egui::Frame::new()
             .fill(Color32::from_rgb(25, 26, 31))
             .stroke(Stroke::new(1_f32, Color32::from_rgb(48, 50, 57)))
@@ -1073,11 +1207,16 @@ impl App {
                             .desired_width((ui.available_width() - clear_width - 8.).max(140.))
                             .frame(false),
                     );
+                    let clear_button = if let Some(icon) = clear_icon.as_ref() {
+                        egui::Button::image((icon.id(), Vec2::splat(14.)))
+                            .image_tint_follows_text_color(true)
+                            .frame(false)
+                            .min_size(Vec2::splat(24.))
+                    } else {
+                        egui::Button::new("×").frame(false)
+                    };
                     let cleared = !self.query.is_empty()
-                        && ui
-                            .add_sized([24., 24.], egui::Button::new("×").frame(false))
-                            .on_hover_text("Clear search")
-                            .clicked();
+                        && ui.add(clear_button).on_hover_text("Clear search").clicked();
                     (edit.changed(), cleared)
                 })
             })
@@ -1111,13 +1250,16 @@ impl App {
                 ui.weak(detail);
                 ui.add_space(10.);
                 if self.only_favorites {
-                    if ui.button("Browse all symbols").clicked() {
+                    if action_button(ui, "Browse all symbols", browse_icon.as_ref(), true).clicked()
+                    {
                         self.only_favorites = false;
                         self.category = 0;
                         self.page = Page::Library;
                         self.refresh();
                     }
-                } else if !self.query.is_empty() && ui.button("Clear search").clicked() {
+                } else if !self.query.is_empty()
+                    && action_button(ui, "Clear search", clear_icon.as_ref(), true).clicked()
+                {
                     self.query.clear();
                     self.refresh();
                 }
@@ -1193,11 +1335,15 @@ impl App {
                                 self.last = Instant::now();
                             }
                             response.context_menu(|ui| {
-                                if ui.button("Copy name").clicked() {
+                                if action_button(ui, "Copy name", copy_icon.as_ref(), true)
+                                    .clicked()
+                                {
                                     ui.ctx().copy_text(name.into());
                                     ui.close_menu();
                                 }
-                                if ui.button("Animation Studio").clicked() {
+                                if action_button(ui, "Animation Studio", studio_icon.as_ref(), true)
+                                    .clicked()
+                                {
                                     self.selected = id;
                                     self.page = Page::Showcase;
                                     self.playing = true;
@@ -1210,6 +1356,8 @@ impl App {
             });
     }
     fn studio(&mut self, ui: &mut egui::Ui) {
+        let browse_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
+        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
         ui.add_space(12.);
         ui.horizontal(|ui| {
             let side = 132.;
@@ -1231,10 +1379,10 @@ impl App {
                 );
                 ui.weak(self.motion.effect.label());
                 self.playback_controls(ui);
-                if ui.button("Browse symbols").clicked() {
+                if action_button(ui, "Browse symbols", browse_icon.as_ref(), true).clicked() {
                     self.page = Page::Library;
                 }
-                if ui.button("Copy Rust code").clicked() {
+                if action_button(ui, "Copy Rust code", copy_icon.as_ref(), true).clicked() {
                     ui.ctx().copy_text(
                         self.motion
                             .rust_snippet(self.catalog.icons[self.selected].name),
@@ -1297,6 +1445,9 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 self.toolbar(ui);
             });
+        let library_icon = self.symbol_thumb(ctx, &["square.grid.2x2", "square.grid.2x2.fill"]);
+        let studio_icon =
+            self.symbol_thumb(ctx, &["sparkles", "play.rectangle.fill", "play.rectangle"]);
         let settings_icon = self.symbol_thumb(ctx, &["gearshape.fill", "gearshape", "gear"]);
         egui::TopBottomPanel::bottom("status")
             .frame(
@@ -1307,6 +1458,37 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("By night").size(15.).strong());
+                    ui.separator();
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(23, 24, 28))
+                        .corner_radius(egui::CornerRadius::same(13))
+                        .inner_margin(egui::Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (page, label, width, icon) in [
+                                    (Page::Library, "Library", 84., library_icon.as_ref()),
+                                    (
+                                        Page::Showcase,
+                                        "Animation Studio",
+                                        132.,
+                                        studio_icon.as_ref(),
+                                    ),
+                                ] {
+                                    let response = navigation_segment(
+                                        ui,
+                                        self.page == page,
+                                        label,
+                                        icon,
+                                        width,
+                                        self.prefs.accent,
+                                    );
+                                    if response.clicked() || response.changed() {
+                                        self.page = page;
+                                    }
+                                }
+                            });
+                        });
+                    ui.add_space(4.);
                     ui.separator();
                     if self.playing {
                         ui.colored_label(
@@ -1377,6 +1559,14 @@ pub fn run() -> eframe::Result<()> {
                 .with_app_id("sficons-by-night"),
             centered: true,
             persist_window: false,
+            window_builder: Some(Box::new(|mut viewport| {
+                let desired = Vec2::new(1280., 720.);
+                if let (Some(position), Some(previous)) = (viewport.position, viewport.inner_size) {
+                    viewport.position = Some(position + (previous - desired) / 2.);
+                }
+                viewport.inner_size = Some(desired);
+                viewport
+            })),
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
