@@ -99,6 +99,8 @@ struct App {
     glyphs: HashMap<(usize, Weight, Scale), Glyph>,
     live: Vec<TextureHandle>,
     notice: String,
+    #[cfg(target_os = "windows")]
+    native_window_styled: bool,
 }
 fn rgb(a: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(a[0], a[1], a[2], a[3])
@@ -144,6 +146,7 @@ fn navigation_segment(
     ui: &mut egui::Ui,
     selected: bool,
     label: &str,
+    icon: Option<&TextureHandle>,
     width: f32,
     accent: Accent,
 ) -> egui::Response {
@@ -165,16 +168,36 @@ fn navigation_segment(
     };
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(10), fill);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(13.),
-        if selected {
-            accent.on_color()
-        } else {
-            ui.visuals().text_color()
-        },
+    let text_color = if selected {
+        accent.on_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.), text_color);
+    let icon_width = icon.map_or(0., |_| 15.);
+    let gap = if icon.is_some() { 6. } else { 0. };
+    let start_x = rect.center().x - (icon_width + gap + galley.size().x) / 2.;
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(start_x + icon_width / 2., rect.center().y),
+            Vec2::splat(icon_width),
+        );
+        ui.painter().image(
+            icon.id(),
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            text_color,
+        );
+    }
+    ui.painter().galley(
+        Pos2::new(
+            start_x + icon_width + gap,
+            rect.center().y - galley.size().y / 2.,
+        ),
+        galley,
+        text_color,
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
@@ -247,6 +270,37 @@ fn app_icon() -> egui::IconData {
         height,
     }
 }
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut std::ffi::c_void,
+        attribute: u32,
+        value: *const std::ffi::c_void,
+        size: u32,
+    ) -> i32;
+}
+#[cfg(target_os = "windows")]
+fn round_native_window(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let preference = 3u32;
+    // DWMWA_WINDOW_CORNER_PREFERENCE with DWMWCP_ROUNDSMALL.
+    unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get() as *mut std::ffi::c_void,
+            33,
+            (&preference as *const u32).cast(),
+            std::mem::size_of_val(&preference) as u32,
+        );
+    }
+}
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut prefs: Prefs = cc
@@ -285,6 +339,8 @@ impl App {
             glyphs: HashMap::new(),
             live: vec![],
             notice: String::new(),
+            #[cfg(target_os = "windows")]
+            native_window_styled: false,
         };
         a.theme(&cc.egui_ctx);
         a.refresh();
@@ -355,6 +411,25 @@ impl App {
         self.cache.insert(key, t.clone());
         Some(t)
     }
+    fn symbol_thumb(&mut self, ctx: &egui::Context, names: &[&str]) -> Option<TextureHandle> {
+        let id = names.iter().find_map(|name| {
+            self.catalog
+                .icons
+                .iter()
+                .position(|icon| icon.name == *name)
+        })?;
+        self.thumb(ctx, id)
+    }
+    fn section_title(ui: &mut egui::Ui, label: &str, icon: Option<&TextureHandle>, size: f32) {
+        ui.horizontal(|ui| {
+            if let Some(icon) = icon {
+                ui.add(
+                    egui::Image::new((icon.id(), Vec2::splat(18.))).tint(ui.visuals().text_color()),
+                );
+            }
+            ui.label(RichText::new(label).size(size).strong());
+        });
+    }
     fn frame(&mut self, ui: &egui::Ui, r: Rect, id: usize, m: Motion, p: f32) {
         let style = self.style;
         let size = (r.width() * ui.ctx().pixels_per_point())
@@ -380,6 +455,12 @@ impl App {
         self.live.push(t);
     }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let library_icon =
+            self.symbol_thumb(ui.ctx(), &["square.grid.2x2", "square.grid.2x2.fill"]);
+        let studio_icon = self.symbol_thumb(
+            ui.ctx(),
+            &["sparkles", "play.rectangle.fill", "play.rectangle"],
+        );
         ui.horizontal(|ui| {
             ui.add_space(12.);
             if self.prefs.macos_window_controls {
@@ -432,8 +513,19 @@ impl App {
                             (Page::Showcase, "Animation Studio", 132.),
                         ] {
                             let selected = self.page == page;
-                            let response =
-                                navigation_segment(ui, selected, label, width, self.prefs.accent);
+                            let icon = match page {
+                                Page::Library => library_icon.as_ref(),
+                                Page::Showcase => studio_icon.as_ref(),
+                                Page::Settings => None,
+                            };
+                            let response = navigation_segment(
+                                ui,
+                                selected,
+                                label,
+                                icon,
+                                width,
+                                self.prefs.accent,
+                            );
                             if response.clicked() || response.changed() {
                                 self.page = page;
                             }
@@ -441,6 +533,26 @@ impl App {
                     });
                 });
             ui.add_space(10.);
+            // Leave a real, flexible hit area between navigation and controls:
+            // frameless windows have no native titlebar drag surface.
+            let trailing_width = if self.prefs.macos_window_controls {
+                82.
+            } else {
+                232.
+            };
+            let drag_width = (ui.available_width() - trailing_width).max(0.);
+            let (_, drag_region) =
+                ui.allocate_exact_size(Vec2::new(drag_width, 34.), Sense::click_and_drag());
+            if drag_region.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if drag_region.double_clicked() {
+                let maximized = ui
+                    .ctx()
+                    .input(|input| input.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.prefs.macos_window_controls {
                     Self::window_control_button(ui, "Close", "×", egui::ViewportCommand::Close);
@@ -663,13 +775,6 @@ impl App {
             }
             ui.weak(format!("Target: {}", self.catalog.icons[self.target].name));
         }
-        if ui.button("Copy Rust animation code").clicked() {
-            ui.ctx().copy_text(
-                self.motion
-                    .rust_snippet(self.catalog.icons[self.selected].name),
-            );
-            self.notice = "Animation configuration copied".into();
-        }
     }
     fn playback_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -727,14 +832,17 @@ impl App {
         }
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
+        let settings_icon = self.symbol_thumb(ui.ctx(), &["gearshape.fill", "gearshape", "gear"]);
+        let accent_icon = self.symbol_thumb(ui.ctx(), &["paintpalette.fill", "paintpalette"]);
+        let window_icon = self.symbol_thumb(ui.ctx(), &["macwindow", "rectangle.on.rectangle"]);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(24.);
-            ui.label(RichText::new("Settings").size(28.).strong());
+            Self::section_title(ui, "Settings", settings_icon.as_ref(), 28.);
             ui.weak("SFSymbols · By night");
             ui.add_space(20.);
             ui.group(|ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Accent color").strong());
+                Self::section_title(ui, "Accent color", accent_icon.as_ref(), 15.);
                 ui.weak("Choose the highlight used throughout the app.");
                 ui.add_space(4.);
                 let mut choice = None;
@@ -772,7 +880,7 @@ impl App {
             ui.add_space(10.);
             ui.group(|ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Window").strong());
+                Self::section_title(ui, "Window", window_icon.as_ref(), 15.);
                 ui.add_space(4.);
                 let response = switch(
                     ui,
@@ -941,22 +1049,46 @@ impl App {
             ui.weak(format!("{}", self.results.len()));
         });
         ui.add_space(6.);
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Search symbols by name or keyword")
-                        .desired_width((ui.available_width() - 84.).max(160.)),
-                )
-                .changed()
-            {
-                self.refresh();
-            }
-            if !self.query.is_empty() && ui.button("Clear search").clicked() {
-                self.query.clear();
-                self.refresh();
-            }
-        });
+        let search_icon = self.symbol_thumb(ui.ctx(), &["magnifyingglass"]);
+        let (changed, cleared) = egui::Frame::new()
+            .fill(Color32::from_rgb(25, 26, 31))
+            .stroke(Stroke::new(1_f32, Color32::from_rgb(48, 50, 57)))
+            .corner_radius(egui::CornerRadius::same(16))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if let Some(icon) = search_icon.as_ref() {
+                        ui.add(
+                            egui::Image::new((icon.id(), Vec2::splat(16.)))
+                                .tint(Color32::from_gray(155)),
+                        );
+                    } else {
+                        ui.label(RichText::new("⌕").color(Color32::from_gray(155)));
+                    }
+                    let clear_width = if self.query.is_empty() { 0. } else { 28. };
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .hint_text("Search symbols")
+                            .desired_width((ui.available_width() - clear_width - 8.).max(140.))
+                            .frame(false),
+                    );
+                    let cleared = !self.query.is_empty()
+                        && ui
+                            .add_sized([24., 24.], egui::Button::new("×").frame(false))
+                            .on_hover_text("Clear search")
+                            .clicked();
+                    (edit.changed(), cleared)
+                })
+            })
+            .inner
+            .inner;
+        if cleared {
+            self.query.clear();
+        }
+        if changed || cleared {
+            self.refresh();
+        }
         ui.add(egui::Slider::new(&mut self.prefs.tile, 104.0..=168.0).text("Grid size"));
         ui.separator();
         if self.results.is_empty() {
@@ -1102,6 +1234,13 @@ impl App {
                 if ui.button("Browse symbols").clicked() {
                     self.page = Page::Library;
                 }
+                if ui.button("Copy Rust code").clicked() {
+                    ui.ctx().copy_text(
+                        self.motion
+                            .rust_snippet(self.catalog.icons[self.selected].name),
+                    );
+                    self.notice = "Animation code copied".into();
+                }
             });
         });
         ui.separator();
@@ -1127,7 +1266,12 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "windows")]
+        if !self.native_window_styled {
+            round_native_window(frame);
+            self.native_window_styled = true;
+        }
         self.live.clear();
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);
@@ -1153,6 +1297,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 self.toolbar(ui);
             });
+        let settings_icon = self.symbol_thumb(ctx, &["gearshape.fill", "gearshape", "gear"]);
         egui::TopBottomPanel::bottom("status")
             .frame(
                 egui::Frame::new()
@@ -1176,6 +1321,7 @@ impl eframe::App for App {
                             ui,
                             self.page == Page::Settings,
                             "Settings",
+                            settings_icon.as_ref(),
                             96.,
                             self.prefs.accent,
                         );
@@ -1223,12 +1369,14 @@ pub fn run() -> eframe::Result<()> {
         "SFSymbols",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1360., 850.])
+                .with_inner_size([1280., 720.])
                 .with_min_inner_size([900., 580.])
                 .with_decorations(false)
                 .with_icon(app_icon())
                 // Keep the old storage identity so favorites survive the rename.
                 .with_app_id("sficons-by-night"),
+            centered: true,
+            persist_window: false,
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(App::new(cc)))),

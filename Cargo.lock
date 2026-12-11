@@ -1874,6 +1874,7 @@ dependencies = [
  "eframe",
  "image",
  "night-icons",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "winresource",
