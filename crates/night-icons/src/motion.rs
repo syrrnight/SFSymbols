@@ -113,7 +113,8 @@ impl Default for Motion {
             intensity: 1.0,
             delay: 0.15,
             reverse_order: false,
-            spring: true,
+            // Off, so Bounce is a single hop and differs from Spring bounce, which is always springy.
+            spring: false,
         }
     }
 }
@@ -203,8 +204,8 @@ fn curve(effect: Effect, progress: f32, motion: Motion) -> Frame {
             );
         }
         Effect::Shake => {
-            let amount = (t * TAU * 4.0).sin() * w * 2.6 * i;
-            directed(&mut f, amount, motion.direction);
+            // Always side to side; the direction setting would otherwise default it to vertical.
+            f.dx = (t * TAU * 4.0).sin() * w * 2.6 * i;
         }
     }
     f
@@ -272,6 +273,19 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounce_is_not_spring_bounce_by_default() {
+        let at = |effect| curve(effect, 0.3, Motion { effect, ..Motion::default() }).dy;
+        assert!(at(Effect::Bounce) < 0. && at(Effect::SpringBounce) != at(Effect::Bounce));
+    }
+    #[test]
+    fn shake_moves_sideways_for_every_direction() {
+        for direction in [Direction::Up, Direction::Down, Direction::Left, Direction::Right] {
+            let m = Motion { effect: Effect::Shake, direction, ..Motion::default() };
+            let f = curve(Effect::Shake, 0.1, m);
+            assert!(f.dx != 0. && f.dy == 0.);
+        }
+    }
     #[test]
     fn stagger() {
         let m = Motion {
