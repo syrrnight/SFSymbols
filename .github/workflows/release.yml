@@ -94,12 +94,12 @@ jobs:
     needs: draft
     permissions:
       contents: write
-    # Each build on its own architecture's runner: arm64 runners are often short of capacity.
+    # Both build on Intel runners: macos-15 (arm64) runners were never acquired.
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, label: AppleSilicon-arm64, arch: arm64, runner: macos-15 }
+          - { target: aarch64-apple-darwin, label: AppleSilicon-arm64, arch: arm64, runner: macos-15-intel }
           - { target: x86_64-apple-darwin, label: Intel-x64, arch: x86_64, runner: macos-15-intel }
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +114,8 @@ jobs:
           hdiutil attach "dist/SFSymbols-$VERSION-macOS-${{ matrix.label }}.dmg" -mountpoint "$mount" -nobrowse
           bin="$mount/SFSymbols.app/Contents/MacOS/sfsymbols"
           test "$(lipo -archs "$bin")" = "${{ matrix.arch }}"
-          "$bin" --version | grep "1.0.0 (build 1"
+          # shortcut: an arm64 binary cannot run on the Intel runner, so it only gets the lipo check; move it back to macos-15 once arm64 runners are available.
+          if [ "$(uname -m)" = "${{ matrix.arch }}" ]; then "$bin" --version | grep "1.0.0 (build 1"; fi
           hdiutil detach "$mount"
       - run: gh release upload "v$VERSION" dist/*.dmg --clobber
 
