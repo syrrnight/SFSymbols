@@ -6,6 +6,8 @@ mod desktop;
 mod mcp;
 #[cfg(feature = "desktop")]
 mod theme;
+#[cfg(feature = "desktop")]
+mod update;
 use night_icons::{Catalog, Style};
 
 pub const BUILD_NUMBER: u32 = 1;

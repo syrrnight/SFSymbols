@@ -1,4 +1,4 @@
-use crate::theme;
+use crate::{theme, update};
 use crate::{BUILD_NUMBER, RELEASE_CHANNEL};
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
@@ -10,6 +10,7 @@ use night_icons::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    sync::mpsc::{self, Receiver},
     time::Instant,
 };
 const SEARCH_ID: &str = "symbol-search";
@@ -71,6 +72,14 @@ impl Default for Prefs {
         }
     }
 }
+enum Updater {
+    Idle,
+    Busy(&'static str, Receiver<Updater>),
+    UpToDate,
+    Available(update::Update),
+    Done(String),
+    Failed(String),
+}
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Page {
     Library,
@@ -103,6 +112,7 @@ struct App {
     notice_shown: String,
     notice_since: Instant,
     ui_icons: HashMap<usize, TextureHandle>,
+    updater: Updater,
     focus_search: bool,
     reveal_selected: bool,
     grid_columns: usize,
@@ -534,6 +544,7 @@ impl App {
             notice_shown: String::new(),
             notice_since: Instant::now(),
             ui_icons: HashMap::new(),
+            updater: Updater::Idle,
             focus_search: false,
             reveal_selected: false,
             grid_columns: 1,
@@ -1053,6 +1064,75 @@ impl App {
                 });
             });
     }
+    /// Network and disk work runs off the interface thread.
+    fn background(
+        &mut self,
+        ctx: &egui::Context,
+        label: &'static str,
+        work: impl FnOnce() -> Updater + Send + 'static,
+    ) {
+        let (send, receive) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(work());
+            ctx.request_repaint();
+        });
+        self.updater = Updater::Busy(label, receive);
+    }
+    fn updates(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Updates").size(15.).strong());
+        ui.add_space(4.);
+        let mut check = false;
+        let mut fetch = None;
+        match &self.updater {
+            Updater::Idle => {
+                ui.weak("SFSymbols only goes online when you ask it to.");
+                check = action_button(ui, "Check for updates", None, true).clicked();
+            }
+            Updater::Busy(label, _) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(*label);
+                });
+            }
+            Updater::UpToDate => {
+                ui.label("You have the newest version.");
+                check = action_button(ui, "Check again", None, true).clicked();
+            }
+            Updater::Available(found) => {
+                ui.label(format!("Version {} is available.", found.version));
+                if action_button(ui, "Download and install", None, true).clicked() {
+                    fetch = Some(found.version.clone());
+                }
+            }
+            Updater::Done(message) => {
+                ui.label(message);
+            }
+            Updater::Failed(message) => {
+                ui.colored_label(theme::WARNING, message);
+                check = action_button(ui, "Try again", None, true).clicked();
+            }
+        }
+        if check {
+            self.background(ui.ctx(), "Checking…", || match update::check() {
+                Ok(Some(found)) => Updater::Available(found),
+                Ok(None) => Updater::UpToDate,
+                Err(message) => Updater::Failed(message),
+            });
+        }
+        if fetch.is_some() {
+            if let Updater::Available(found) = std::mem::replace(&mut self.updater, Updater::Idle) {
+                self.background(
+                    ui.ctx(),
+                    "Downloading…",
+                    move || match update::download(&found).and_then(|path| update::install(&path)) {
+                        Ok(next) => Updater::Done(next.into()),
+                        Err(message) => Updater::Failed(message),
+                    },
+                );
+            }
+        }
+    }
     fn settings_body(&mut self, ui: &mut egui::Ui) {
         let accent_icon = self.symbol_thumb(ui.ctx(), &["paintpalette.fill", "paintpalette"]);
         let window_icon = self.symbol_thumb(ui.ctx(), &["macwindow", "rectangle.on.rectangle"]);
@@ -1170,6 +1250,12 @@ impl App {
                     );
                 }
             });
+        ui.add_space(10.);
+        card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.updates(ui);
+        });
+
         ui.add_space(18.);
         ui.label(RichText::new("About").size(15.).strong());
         ui.label(format!(
@@ -1776,6 +1862,11 @@ impl eframe::App for App {
             self.native_window_styled = true;
         }
         self.live.clear();
+        if let Updater::Busy(_, result) = &self.updater {
+            if let Ok(next) = result.try_recv() {
+                self.updater = next;
+            }
+        }
         self.shortcuts(ctx);
         self.expire_notice(ctx);
         let now = Instant::now();
