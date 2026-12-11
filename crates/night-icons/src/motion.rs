@@ -275,13 +275,32 @@ mod tests {
     use super::*;
     #[test]
     fn bounce_is_not_spring_bounce_by_default() {
-        let at = |effect| curve(effect, 0.3, Motion { effect, ..Motion::default() }).dy;
+        let at = |effect| {
+            curve(
+                effect,
+                0.3,
+                Motion {
+                    effect,
+                    ..Motion::default()
+                },
+            )
+            .dy
+        };
         assert!(at(Effect::Bounce) < 0. && at(Effect::SpringBounce) != at(Effect::Bounce));
     }
     #[test]
     fn shake_moves_sideways_for_every_direction() {
-        for direction in [Direction::Up, Direction::Down, Direction::Left, Direction::Right] {
-            let m = Motion { effect: Effect::Shake, direction, ..Motion::default() };
+        for direction in [
+            Direction::Up,
+            Direction::Down,
+            Direction::Left,
+            Direction::Right,
+        ] {
+            let m = Motion {
+                effect: Effect::Shake,
+                direction,
+                ..Motion::default()
+            };
             let f = curve(Effect::Shake, 0.1, m);
             assert!(f.dx != 0. && f.dy == 0.);
         }
