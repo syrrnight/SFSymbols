@@ -14,6 +14,11 @@ Installers, after a release build for the matching target:
 Pushing a `release/**` branch runs `.github/workflows/release.yml`, which tests,
 builds the four installers and attaches them with `SHA256SUMS.txt` to a **draft** release.
 
+Both macOS DMGs build on `macos-15-intel`, because `macos-15` (Apple Silicon) jobs were never
+given a runner. The Apple Silicon app is therefore only checked to contain an arm64 binary and
+is not launched in CI; run it on an Apple Silicon Mac before publishing, or move its `runner`
+back to `macos-15` in the workflow when those runners are available.
+
 ## Versions
 `Cargo.toml` is the source. For a new version also change `VERSION` in the workflow.
 The build number is `BUILD_NUMBER` in `main.rs`, `Build` in `windows.iss`,
