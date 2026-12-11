@@ -1,3 +1,5 @@
+use crate::theme;
+use crate::{BUILD_NUMBER, RELEASE_CHANNEL};
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
     TextureOptions, Vec2,
@@ -10,6 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     time::Instant,
 };
+const SEARCH_ID: &str = "symbol-search";
 const BLOOD_RED: Color32 = Color32::from_rgb(193, 18, 31);
 const ICE_ACCENT: Color32 = Color32::from_rgb(135, 220, 245);
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -61,6 +64,7 @@ struct Prefs {
     tile: f32,
     macos_window_controls: bool,
     accent: Accent,
+    reduce_motion: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -69,6 +73,7 @@ impl Default for Prefs {
             tile: 112.,
             macos_window_controls: cfg!(target_os = "macos"),
             accent: Accent::default(),
+            reduce_motion: false,
         }
     }
 }
@@ -101,6 +106,15 @@ struct App {
     glyphs: HashMap<(usize, Weight, Scale), Glyph>,
     live: Vec<TextureHandle>,
     notice: String,
+    notice_shown: String,
+    notice_since: Instant,
+    ui_icons: HashMap<usize, TextureHandle>,
+    variants: Option<(usize, Vec<&'static str>)>,
+    focus_search: bool,
+    reveal_selected: bool,
+    grid_columns: usize,
+    grid_offset: f32,
+    grid_height: f32,
     #[cfg(target_os = "windows")]
     native_window_styled: bool,
 }
@@ -131,6 +145,7 @@ fn switch(ui: &mut egui::Ui, value: &mut bool, label: &str, accent: Accent) -> e
         accent.color()
     };
     let track_color = Color32::from_rgb(66, 67, 72).lerp_to_gamma(active_track, t);
+    theme::focus_ring(ui, &response, rect, theme::RADIUS);
     ui.painter().rect_filled(track, 14., track_color);
     let knob_x = egui::lerp((track.left() + 13.5)..=(track.right() - 13.5), t);
     ui.painter()
@@ -169,7 +184,8 @@ fn navigation_segment(
         Color32::TRANSPARENT
     };
     ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(10), fill);
+        .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    theme::focus_ring(ui, &response, rect, theme::RADIUS);
     let text_color = if selected {
         accent.on_color()
     } else {
@@ -283,7 +299,8 @@ fn sidebar_item(
         Color32::TRANSPARENT
     };
     ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(8), fill);
+        .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    theme::focus_ring(ui, &response, rect, theme::RADIUS);
     let text_color = if selected {
         accent.color()
     } else {
@@ -312,9 +329,7 @@ fn sidebar_item(
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
     });
-    response
-        .on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 fn accent_choice(ui: &mut egui::Ui, selected: bool, accent: Accent, label: &str) -> egui::Response {
     let (rect, mut response) = ui.allocate_exact_size(Vec2::new(124., 36.), Sense::click());
@@ -335,6 +350,7 @@ fn accent_choice(ui: &mut egui::Ui, selected: bool, accent: Accent, label: &str)
     };
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(10), fill);
+    theme::focus_ring(ui, &response, rect, theme::RADIUS);
     let swatch = accent.color();
     let center = Pos2::new(rect.left() + 17., rect.center().y);
     ui.painter().circle_filled(center, 5.5, swatch);
@@ -471,6 +487,15 @@ impl App {
             glyphs: HashMap::new(),
             live: vec![],
             notice: String::new(),
+            notice_shown: String::new(),
+            notice_since: Instant::now(),
+            ui_icons: HashMap::new(),
+            variants: None,
+            focus_search: false,
+            reveal_selected: false,
+            grid_columns: 1,
+            grid_offset: 0.,
+            grid_height: 0.,
             #[cfg(target_os = "windows")]
             native_window_styled: false,
         };
@@ -480,33 +505,14 @@ impl App {
     }
     fn theme(&mut self, ctx: &egui::Context) {
         let accent = self.prefs.accent;
-        let mut s = (*ctx.style()).clone();
-        s.spacing.item_spacing = Vec2::new(12., 12.);
-        s.spacing.button_padding = Vec2::new(14., 9.);
-        s.visuals = egui::Visuals::dark();
-        let v = &mut s.visuals;
-        v.override_text_color = Some(Color32::from_rgb(232, 232, 238));
-        v.panel_fill = Color32::from_rgb(17, 18, 22);
-        v.window_fill = Color32::from_rgb(27, 28, 33);
-        v.extreme_bg_color = Color32::from_rgb(12, 13, 16);
-        v.faint_bg_color = Color32::from_rgb(22, 23, 28);
-        v.code_bg_color = Color32::from_rgb(20, 21, 26);
-        v.hyperlink_color = accent.hyperlink();
-        v.widgets.inactive.bg_fill = Color32::from_rgb(31, 32, 38);
-        v.widgets.hovered.bg_fill = accent.hovered_fill();
-        v.widgets.active.bg_fill = accent.color();
-        v.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(58, 60, 68);
-        v.selection.bg_fill = accent.selection_fill();
-        v.selection.stroke = Stroke::new(1_f32, accent.color());
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, Color32::from_rgb(48, 50, 57));
-        v.window_corner_radius = egui::CornerRadius::same(14);
-        v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(9);
-        v.widgets.inactive.corner_radius = egui::CornerRadius::same(9);
-        v.widgets.hovered.corner_radius = egui::CornerRadius::same(9);
-        v.widgets.active.corner_radius = egui::CornerRadius::same(9);
-        v.widgets.open.corner_radius = egui::CornerRadius::same(9);
+        theme::apply(
+            ctx,
+            accent.selection_fill(),
+            accent.color(),
+            accent.hyperlink(),
+            self.prefs.reduce_motion,
+        );
         self.style.tint = [242, 242, 247, 255];
-        ctx.set_style(s);
         self.cache.clear();
     }
     fn refresh(&mut self) {
@@ -548,7 +554,15 @@ impl App {
             .iter()
             .find_map(|name| self.icon_indices.get(name).copied())
             .or_else(|| self.icon_indices.get("square.grid.2x2").copied())?;
-        self.thumb(ctx, id)
+        if let Some(t) = self.ui_icons.get(&id) {
+            return Some(t.clone());
+        }
+        let style = Style::default();
+        let glyph = self.catalog.glyph(self.catalog.icons.get(id)?, style)?;
+        let px = glyph.render(40, style, rest(), 0.)?;
+        let t = texture(ctx, "interface-icon", &px, 40);
+        self.ui_icons.insert(id, t.clone());
+        Some(t)
     }
     fn section_title(ui: &mut egui::Ui, label: &str, icon: Option<&TextureHandle>, size: f32) {
         ui.horizontal(|ui| {
@@ -586,8 +600,10 @@ impl App {
     }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.add_space(12.);
-            if self.prefs.macos_window_controls {
+            let native = cfg!(target_os = "macos");
+            // Leave room for the system's close, minimize and zoom buttons.
+            ui.add_space(if native { 72. } else { 12. });
+            if !native && self.prefs.macos_window_controls {
                 Self::traffic_light(
                     ui,
                     "Close",
@@ -636,7 +652,7 @@ impl App {
             ui.add_space(10.);
             // Leave a real, flexible hit area between navigation and controls:
             // frameless windows have no native titlebar drag surface.
-            let trailing_width = if self.prefs.macos_window_controls {
+            let trailing_width = if native || self.prefs.macos_window_controls {
                 82.
             } else {
                 232.
@@ -655,7 +671,7 @@ impl App {
                     .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.prefs.macos_window_controls {
+                if !native && !self.prefs.macos_window_controls {
                     Self::window_control_button(ui, "Close", "×", egui::ViewportCommand::Close);
                     let maximized = ui
                         .ctx()
@@ -686,14 +702,15 @@ impl App {
     ) {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(42., 34.), Sense::click());
         let fill = if response.hovered() && label == "Close" {
-            Color32::from_rgb(190, 34, 44)
+            theme::DANGER
         } else if response.hovered() {
             Color32::from_rgb(53, 54, 60)
         } else {
             Color32::TRANSPARENT
         };
         ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+            .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_SMALL), fill);
+        theme::focus_ring(ui, &response, rect, theme::RADIUS_SMALL);
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -714,6 +731,7 @@ impl App {
     ) {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.), Sense::click());
         let center = rect.center();
+        theme::focus_ring(ui, &response, rect, theme::RADIUS_LARGE);
         let fill = if response.hovered() {
             color.gamma_multiply(1.08)
         } else {
@@ -753,7 +771,7 @@ impl App {
             RichText::new("Browse")
                 .small()
                 .strong()
-                .color(Color32::GRAY),
+                .color(theme::TEXT_SECONDARY),
         );
         let all_symbols = sidebar_item(
             ui,
@@ -787,7 +805,7 @@ impl App {
             RichText::new("Categories")
                 .small()
                 .strong()
-                .color(Color32::GRAY),
+                .color(theme::TEXT_SECONDARY),
         );
         for (i, n) in categories().lines().enumerate().skip(1) {
             let icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names(n));
@@ -803,14 +821,14 @@ impl App {
     }
     fn style_controls(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Rendering").strong());
-        egui::ComboBox::from_id_salt("render-mode")
+        egui::ComboBox::from_label("Mode")
             .selected_text(format!("{:?}", self.style.mode))
             .show_ui(ui, |ui| {
                 for m in Mode::ALL {
                     ui.selectable_value(&mut self.style.mode, m, format!("{m:?}"));
                 }
             });
-        egui::ComboBox::from_id_salt("weight")
+        egui::ComboBox::from_label("Weight")
             .selected_text(format!("{:?}", self.style.weight))
             .show_ui(ui, |ui| {
                 for w in Weight::ALL {
@@ -840,7 +858,7 @@ impl App {
         });
     }
     fn motion_controls(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt("motion-effect")
+        egui::ComboBox::from_label("Effect")
             .selected_text(self.motion.effect.label())
             .show_ui(ui, |ui| {
                 for e in Effect::ALL {
@@ -882,6 +900,9 @@ impl App {
                 {
                     self.target = i;
                 }
+            }
+            if self.catalog.find(&self.target_query).is_none() {
+                ui.colored_label(theme::WARNING, "No symbol has that exact name.");
             }
             ui.weak(format!("Target: {}", self.catalog.icons[self.target].name));
         }
@@ -994,6 +1015,7 @@ impl App {
                     self.theme(ui.ctx());
                 }
             });
+            if !cfg!(target_os = "macos") {
             ui.add_space(10.);
             ui.group(|ui| {
                 ui.set_min_width(ui.available_width());
@@ -1008,6 +1030,24 @@ impl App {
                 ui.weak("Switch on for macOS traffic lights; switch off for integrated window controls.");
                 if response.changed() {
                     ui.ctx().request_repaint();
+                }
+            });
+            }
+
+            ui.add_space(10.);
+            ui.group(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("Motion").size(15.).strong());
+                ui.add_space(4.);
+                let response = switch(
+                    ui,
+                    &mut self.prefs.reduce_motion,
+                    "Reduce motion",
+                    self.prefs.accent,
+                );
+                ui.weak("Turns off interface transitions and stops animations from starting on their own.");
+                if response.changed() {
+                    self.theme(ui.ctx());
                 }
             });
 
@@ -1044,13 +1084,39 @@ impl App {
                     }
                 } else {
                     ui.colored_label(
-                        Color32::from_rgb(255, 159, 10),
+                        theme::WARNING,
                         "The app path is unavailable. Restart SFSymbols and try again.",
                     );
                 }
             });
             ui.add_space(18.);
+            ui.label(RichText::new("About").size(15.).strong());
+            ui.label(format!(
+                "SFSymbols {} (build {BUILD_NUMBER}) · {RELEASE_CHANNEL}",
+                env!("CARGO_PKG_VERSION")
+            ));
             ui.weak("A local browser for SF Symbols and their animation data.");
+            ui.weak("Independent project, not affiliated with or endorsed by Apple.");
+            ui.add_space(12.);
+            ui.label(RichText::new("Keyboard shortcuts").size(15.).strong());
+            let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+            egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
+                for (keys, action) in [
+                    (format!("{key}F"), "Search"),
+                    (format!("{key}1, {key}2"), "Library, Animation Studio"),
+                    (format!("{key},"), "Settings"),
+                    ("Arrows".into(), "Move through symbols"),
+                    ("Enter".into(), "Open in Animation Studio"),
+                    ("Space".into(), "Play or pause"),
+                    (format!("{key}C"), "Copy symbol name"),
+                    (format!("{key}D"), "Add or remove favorite"),
+                    ("Esc".into(), "Clear search"),
+                ] {
+                    ui.monospace(keys);
+                    ui.label(action);
+                    ui.end_row();
+                }
+            });
         });
     }
     fn inspector(&mut self, ui: &mut egui::Ui) {
@@ -1119,7 +1185,7 @@ impl App {
         }
         if restricted {
             ui.colored_label(
-                Color32::from_rgb(255, 159, 10),
+                theme::WARNING,
                 "Restricted Apple symbol; inspect usage terms.",
             );
         }
@@ -1138,6 +1204,7 @@ impl App {
         let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
         if action_button(ui, "Copy symbol name", copy_icon.as_ref(), true).clicked() {
             ui.ctx().copy_text(name.into());
+            self.notice = "Symbol name copied".into();
         }
         let svg_icon = self.symbol_thumb(
             ui.ctx(),
@@ -1150,7 +1217,14 @@ impl App {
                 self.notice = "SVG copied".into();
             }
         }
-        let variants = self.catalog.variants(name);
+        if self.variants.as_ref().map(|v| v.0) != Some(self.selected) {
+            self.variants = Some((self.selected, self.catalog.variants(name)));
+        }
+        let variants = self
+            .variants
+            .as_ref()
+            .map(|v| v.1.clone())
+            .unwrap_or_default();
         if !variants.is_empty() {
             ui.separator();
             ui.label("Variants");
@@ -1203,10 +1277,25 @@ impl App {
                     let clear_width = if self.query.is_empty() { 0. } else { 28. };
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
+                            .id(egui::Id::new(SEARCH_ID))
                             .hint_text("Search symbols")
                             .desired_width((ui.available_width() - clear_width - 8.).max(140.))
                             .frame(false),
                     );
+                    if std::mem::take(&mut self.focus_search) {
+                        edit.request_focus();
+                    }
+                    if edit.lost_focus()
+                        && ui.input(|i| {
+                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown)
+                        })
+                    {
+                        self.reveal_selected = true;
+                        if let Some(&first) = self.results.first() {
+                            self.selected = first;
+                            self.progress = 0.;
+                        }
+                    }
                     let clear_button = if let Some(icon) = clear_icon.as_ref() {
                         egui::Button::image((icon.id(), Vec2::splat(14.)))
                             .image_tint_follows_text_color(true)
@@ -1272,88 +1361,231 @@ impl App {
         let w = ((width - gap * (columns - 1) as f32) / columns as f32).max(60.);
         let h = self.prefs.tile;
         let results = self.results.clone();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show_rows(ui, h, results.len().div_ceil(columns), |ui, range| {
-                for row in range {
-                    ui.horizontal(|ui| {
-                        for &id in results.iter().skip(row * columns).take(columns) {
-                            let (r, response) =
-                                ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-                            let selected = id == self.selected;
-                            let color = if selected {
-                                ui.visuals().selection.bg_fill
-                            } else if response.hovered() {
-                                ui.visuals().widgets.hovered.bg_fill
-                            } else {
-                                ui.visuals().widgets.inactive.bg_fill
-                            };
-                            ui.painter().rect_filled(r, 10., color);
-                            let name = self.catalog.icons[id].name;
-                            let side = (h - 28.).min(w - 12.);
-                            let icon_rect = Rect::from_center_size(
-                                Pos2::new(r.center().x, r.top() + side / 2. + 4.),
-                                Vec2::splat(side),
-                            );
-                            if selected && (self.playing || self.progress > 0.) {
-                                self.frame(ui, icon_rect, id, self.motion, self.progress);
-                            } else if let Some(t) = self.thumb(ui.ctx(), id) {
-                                preview(ui.painter(), icon_rect, &t);
-                                self.live.push(t);
-                            }
-                            let cap = ((w - 14.) / 5.6).max(3.) as usize;
-                            let label = if name.len() > cap {
-                                format!("{}…", name.chars().take(cap - 1).collect::<String>())
-                            } else {
-                                name.to_string()
-                            };
-                            ui.painter().text(
-                                Pos2::new(r.center().x, r.bottom() - 13.),
-                                Align2::CENTER_CENTER,
-                                label,
-                                FontId::proportional(12.),
-                                ui.visuals().text_color(),
-                            );
-                            if self.prefs.favorites.contains(name) {
-                                ui.painter().text(
-                                    r.right_top() + Vec2::new(-7., 5.),
-                                    Align2::RIGHT_TOP,
-                                    "★",
-                                    FontId::proportional(12.),
-                                    Color32::from_rgb(255, 159, 10),
-                                );
-                            }
-                            let response = response.on_hover_text(name);
-                            if response.clicked() {
-                                self.selected = id;
-                                self.progress = 0.;
-                                self.playing = false;
-                            }
-                            if response.double_clicked() {
-                                self.page = Page::Showcase;
-                                self.playing = true;
-                                self.last = Instant::now();
-                            }
-                            response.context_menu(|ui| {
-                                if action_button(ui, "Copy name", copy_icon.as_ref(), true)
-                                    .clicked()
-                                {
-                                    ui.ctx().copy_text(name.into());
-                                    ui.close_menu();
-                                }
-                                if action_button(ui, "Animation Studio", studio_icon.as_ref(), true)
-                                    .clicked()
-                                {
-                                    self.selected = id;
-                                    self.page = Page::Showcase;
-                                    self.playing = true;
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                    });
+        self.grid_columns = columns;
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if std::mem::take(&mut self.reveal_selected) {
+            if let Some(index) = results.iter().position(|&id| id == self.selected) {
+                let step = h + ui.spacing().item_spacing.y;
+                let top = (index / columns) as f32 * step;
+                if top < self.grid_offset {
+                    area = area.vertical_scroll_offset(top);
+                } else if top + h > self.grid_offset + self.grid_height {
+                    area = area.vertical_scroll_offset(top + h - self.grid_height);
                 }
-            });
+            }
+        }
+        let output = area.show_rows(ui, h, results.len().div_ceil(columns), |ui, range| {
+            for row in range {
+                ui.horizontal(|ui| {
+                    for &id in results.iter().skip(row * columns).take(columns) {
+                        let (r, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+                        let selected = id == self.selected;
+                        let color = if selected {
+                            ui.visuals().selection.bg_fill
+                        } else if response.hovered() {
+                            ui.visuals().widgets.hovered.bg_fill
+                        } else {
+                            ui.visuals().widgets.inactive.bg_fill
+                        };
+                        ui.painter().rect_filled(r, f32::from(theme::RADIUS), color);
+                        theme::focus_ring(ui, &response, r, theme::RADIUS);
+                        let name = self.catalog.icons[id].name;
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                selected,
+                                name,
+                            )
+                        });
+                        let side = (h - 28.).min(w - 12.);
+                        let icon_rect = Rect::from_center_size(
+                            Pos2::new(r.center().x, r.top() + side / 2. + 4.),
+                            Vec2::splat(side),
+                        );
+                        if selected && (self.playing || self.progress > 0.) {
+                            self.frame(ui, icon_rect, id, self.motion, self.progress);
+                        } else if let Some(t) = self.thumb(ui.ctx(), id) {
+                            preview(ui.painter(), icon_rect, &t);
+                            self.live.push(t);
+                        }
+                        let cap = ((w - 14.) / 5.6).max(3.) as usize;
+                        let label = if name.len() > cap {
+                            format!("{}…", name.chars().take(cap - 1).collect::<String>())
+                        } else {
+                            name.to_string()
+                        };
+                        ui.painter().text(
+                            Pos2::new(r.center().x, r.bottom() - 13.),
+                            Align2::CENTER_CENTER,
+                            label,
+                            FontId::proportional(12.),
+                            ui.visuals().text_color(),
+                        );
+                        if self.prefs.favorites.contains(name) {
+                            ui.painter().text(
+                                r.right_top() + Vec2::new(-7., 5.),
+                                Align2::RIGHT_TOP,
+                                "★",
+                                FontId::proportional(12.),
+                                theme::WARNING,
+                            );
+                        }
+                        let response = response.on_hover_text(name);
+                        if response.clicked() {
+                            self.selected = id;
+                            self.progress = 0.;
+                            self.playing = false;
+                        }
+                        if response.double_clicked() {
+                            self.open_studio(id);
+                        }
+                        response.context_menu(|ui| {
+                            if action_button(ui, "Copy name", copy_icon.as_ref(), true).clicked() {
+                                ui.ctx().copy_text(name.into());
+                                ui.close_menu();
+                            }
+                            if action_button(ui, "Animation Studio", studio_icon.as_ref(), true)
+                                .clicked()
+                            {
+                                self.open_studio(id);
+                                ui.close_menu();
+                            }
+                            let favorite = self.prefs.favorites.contains(name);
+                            let label = if favorite {
+                                "Remove from favorites"
+                            } else {
+                                "Add to favorites"
+                            };
+                            if action_button(ui, label, None, true).clicked() {
+                                self.toggle_favorite(id);
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        self.grid_offset = output.state.offset.y;
+        self.grid_height = output.inner_rect.height();
+    }
+    fn open_studio(&mut self, id: usize) {
+        self.selected = id;
+        self.page = Page::Showcase;
+        self.progress = 0.;
+        self.playing = !self.prefs.reduce_motion;
+        self.last = Instant::now();
+    }
+    fn toggle_favorite(&mut self, id: usize) {
+        let name = self.catalog.icons[id].name;
+        if self.prefs.favorites.remove(name) {
+            self.notice = "Removed from favorites".into();
+        } else {
+            self.prefs.favorites.insert(name.into());
+            self.notice = "Added to favorites".into();
+        }
+        self.refresh();
+    }
+    fn toggle_playback(&mut self) {
+        if !self.playing && self.progress >= 1. {
+            self.progress = 0.;
+        }
+        self.playing = !self.playing;
+        self.last = Instant::now();
+        self.notice = if self.playing {
+            "Animation playing".into()
+        } else {
+            "Animation paused".into()
+        };
+    }
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let command = |key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key));
+        let plain = |key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if command(Key::F) {
+            self.page = Page::Library;
+            self.focus_search = true;
+        }
+        if command(Key::Num1) {
+            self.page = Page::Library;
+        }
+        if command(Key::Num2) {
+            self.page = Page::Showcase;
+        }
+        if command(Key::Comma) {
+            self.page = Page::Settings;
+        }
+        if command(Key::W) || command(Key::Q) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if plain(Key::F11) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        }
+        let searching = ctx.memory(|m| m.has_focus(egui::Id::new(SEARCH_ID)));
+        if !self.query.is_empty()
+            && self.page == Page::Library
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.query.clear();
+            self.refresh();
+        }
+        // The remaining keys belong to whichever control has focus, if any.
+        if searching || ctx.memory(|m| m.focused().is_some()) || self.page == Page::Settings {
+            return;
+        }
+        if command(Key::D) {
+            self.toggle_favorite(self.selected);
+        }
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+            ctx.copy_text(self.catalog.icons[self.selected].name.into());
+            self.notice = "Symbol name copied".into();
+        }
+        if plain(Key::Space) {
+            self.toggle_playback();
+        }
+        if self.page != Page::Library {
+            return;
+        }
+        if plain(Key::Enter) {
+            self.open_studio(self.selected);
+            return;
+        }
+        let columns = self.grid_columns as isize;
+        for (key, step) in [
+            (Key::ArrowLeft, -1),
+            (Key::ArrowRight, 1),
+            (Key::ArrowUp, -columns),
+            (Key::ArrowDown, columns),
+        ] {
+            if plain(key) && !self.results.is_empty() {
+                let next = match self.results.iter().position(|&i| i == self.selected) {
+                    Some(at) => (at as isize + step).clamp(0, self.results.len() as isize - 1),
+                    None => 0,
+                };
+                self.selected = self.results[next as usize];
+                self.progress = 0.;
+                self.playing = false;
+                self.reveal_selected = true;
+            }
+        }
+    }
+    fn expire_notice(&mut self, ctx: &egui::Context) {
+        const LIFETIME: std::time::Duration = std::time::Duration::from_secs(3);
+        if self.notice != self.notice_shown {
+            self.notice_shown = self.notice.clone();
+            self.notice_since = Instant::now();
+        }
+        if !self.notice.is_empty() {
+            let age = self.notice_since.elapsed();
+            if age >= LIFETIME {
+                self.notice.clear();
+                self.notice_shown.clear();
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(LIFETIME - age);
+            }
+        }
     }
     fn studio(&mut self, ui: &mut egui::Ui) {
         let browse_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
@@ -1421,6 +1653,8 @@ impl eframe::App for App {
             self.native_window_styled = true;
         }
         self.live.clear();
+        self.shortcuts(ctx);
+        self.expire_notice(ctx);
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.1);
         self.last = now;
@@ -1538,8 +1772,9 @@ impl eframe::App for App {
             Page::Showcase => self.studio(ui),
             Page::Settings => self.settings(ui),
         });
+        theme::resize_border(ctx);
         if self.playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            ctx.request_repaint();
         }
     }
     fn save(&mut self, s: &mut dyn eframe::Storage) {
@@ -1547,16 +1782,24 @@ impl eframe::App for App {
     }
 }
 pub fn run() -> eframe::Result<()> {
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280., 720.])
+        .with_min_inner_size([900., 580.])
+        .with_icon(app_icon())
+        // Keep the old storage identity so favorites survive the rename.
+        .with_app_id("sficons-by-night");
+    let viewport = if cfg!(target_os = "macos") {
+        viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+    } else {
+        viewport.with_decorations(false)
+    };
     eframe::run_native(
         "SFSymbols",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1280., 720.])
-                .with_min_inner_size([900., 580.])
-                .with_decorations(false)
-                .with_icon(app_icon())
-                // Keep the old storage identity so favorites survive the rename.
-                .with_app_id("sficons-by-night"),
+            viewport,
             centered: true,
             persist_window: false,
             window_builder: Some(Box::new(|mut viewport| {

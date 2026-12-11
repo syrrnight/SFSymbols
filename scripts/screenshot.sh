@@ -12,6 +12,7 @@ sleep 8
 kill -0 "$app" || { cat "$2/app.log"; exit 1; }
 win=$(xdotool search --sync --name '^SFSymbols$' | head -1)
 shot() { sleep 2; import -window root "$2/$1.png"; }
+xdotool mousemove 1100 24
 shot library "$2"
 # Pointer-free views are reached with keyboard shortcuts where the build has them.
 xdotool windowactivate --sync "$win" 2>/dev/null || xdotool windowfocus "$win" || true

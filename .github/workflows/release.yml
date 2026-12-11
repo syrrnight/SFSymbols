@@ -1,0 +1,137 @@
+name: Installers
+# Builds and checks the four installers and attaches them to a DRAFT release,
+# which only people with write access can see. Nothing here publishes it.
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  VERSION: "1.0.0"
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: grep -q "^version = \"$VERSION\"" Cargo.toml
+      - run: scripts/ci-run.sh cargo fmt --all --check
+      - run: scripts/ci-run.sh cargo clippy --locked --all-targets
+      - run: scripts/ci-run.sh cargo test --locked --release
+
+  draft:
+    needs: check
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the draft release, never touching a published one
+        run: |
+          if state=$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null); then
+            test "$state" = true || { echo "::error::v$VERSION is already published"; exit 1; }
+          else
+            gh release create "v$VERSION" --draft --target "$GITHUB_SHA" \
+              --title "SFSymbols $VERSION" --notes "Build 1. Unsigned test build for personal use."
+          fi
+
+  windows:
+    needs: draft
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add aarch64-pc-windows-msvc x86_64-pc-windows-msvc
+      - run: cargo build --locked --release -p night-catalog --target x86_64-pc-windows-msvc
+      - run: cargo build --locked --release -p night-catalog --target aarch64-pc-windows-msvc
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$env:VERSION" packaging\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install, run and uninstall (x64)
+        shell: pwsh
+        run: |
+          $setup = "dist\SFSymbols-$env:VERSION-Windows-Universal.exe"
+          Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\SFSymbols\SFSymbols.exe"
+          $out = & $exe --version | Out-String
+          if ($out -notmatch "1\.0\.0 \(build 1") { throw "unexpected version: $out" }
+          Start-Process "$env:LOCALAPPDATA\Programs\SFSymbols\unins000.exe" -ArgumentList "/VERYSILENT" -Wait
+          Start-Sleep 3
+          if (Test-Path $exe) { throw "uninstall left the program behind" }
+      - run: gh release upload "v$VERSION" dist/*.exe --clobber
+        shell: bash
+
+  linux:
+    needs: draft
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xdotool imagemagick libgl1-mesa-dri libxkbcommon-x11-0 desktop-file-utils
+      - run: cargo build --locked --release -p night-catalog
+      - run: packaging/linux.sh "$VERSION"
+      - name: Run the AppImage
+        run: |
+          image="dist/SFSymbols-$VERSION-Linux-x86_64.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$image" --version | grep "1.0.0 (build 1"
+          APPIMAGE_EXTRACT_AND_RUN=1 scripts/screenshot.sh "$image" shots
+      - run: gh release upload "v$VERSION" dist/*.AppImage --clobber
+
+  macos:
+    needs: draft
+    permissions:
+      contents: write
+    runs-on: macos-14
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, label: AppleSilicon-arm64, arch: arm64 }
+          - { target: x86_64-apple-darwin, label: Intel-x64, arch: x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.target }}" }
+      - run: rustup target add ${{ matrix.target }}
+      - run: MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --locked --release -p night-catalog --target ${{ matrix.target }}
+      - run: packaging/macos.sh "$VERSION" ${{ matrix.target }} ${{ matrix.label }}
+      - name: Mount the DMG and check the app
+        run: |
+          mount=$(mktemp -d)
+          hdiutil attach "dist/SFSymbols-$VERSION-macOS-${{ matrix.label }}.dmg" -mountpoint "$mount" -nobrowse
+          bin="$mount/SFSymbols.app/Contents/MacOS/sfsymbols"
+          test "$(lipo -archs "$bin")" = "${{ matrix.arch }}"
+          # Intel binaries run under Rosetta on this runner, when it is present.
+          if [ "${{ matrix.arch }}" = arm64 ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
+            "$bin" --version | grep "1.0.0 (build 1"
+          else
+            echo "::notice::Intel binary built but not executed (no Rosetta)"
+          fi
+          hdiutil detach "$mount"
+      - run: gh release upload "v$VERSION" dist/*.dmg --clobber
+
+
+  checksums:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh release download "v$VERSION" --dir dist --pattern 'SFSymbols-*'
+          (cd dist && sha256sum SFSymbols-* | tee SHA256SUMS.txt)
+          test "$(wc -l < dist/SHA256SUMS.txt)" -eq 4
+          gh release upload "v$VERSION" dist/SHA256SUMS.txt --clobber
