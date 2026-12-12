@@ -14,8 +14,11 @@ use std::{
     time::Instant,
 };
 const SEARCH_ID: &str = "symbol-search";
+const GRID_TILE: f32 = 112.;
+const GRID_ZOOM: [f32; 5] = [0.65, 0.8, 1., 1.25, 1.5];
+const WINDOW_SIZE: [f32; 2] = [1280., 800.];
 const BLOOD_RED: Color32 = Color32::from_rgb(193, 18, 31);
-const ICE_ACCENT: Color32 = Color32::from_rgb(135, 220, 245);
+const ICE_ACCENT: Color32 = Color32::from_rgb(99, 169, 255);
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
 enum Accent {
     Ice,
@@ -35,19 +38,19 @@ impl Accent {
     }
     fn on_color(self) -> Color32 {
         match self {
-            Self::Ice => Color32::from_rgb(12, 29, 36),
+            Self::Ice => Color32::from_rgb(10, 22, 40),
             Self::BloodRed => Color32::WHITE,
         }
     }
     fn hyperlink(self) -> Color32 {
         match self {
-            Self::Ice => Color32::from_rgb(150, 231, 255),
+            Self::Ice => Color32::from_rgb(117, 184, 255),
             Self::BloodRed => Color32::from_rgb(255, 91, 97),
         }
     }
     fn selection_fill(self) -> Color32 {
         match self {
-            Self::Ice => Color32::from_rgb(24, 54, 65),
+            Self::Ice => Color32::from_rgb(38, 84, 137),
             Self::BloodRed => Color32::from_rgb(57, 20, 25),
         }
     }
@@ -57,6 +60,7 @@ impl Accent {
 struct Prefs {
     favorites: HashSet<String>,
     tile: f32,
+    list_view: bool,
     macos_window_controls: bool,
     accent: Accent,
     reduce_motion: bool,
@@ -65,7 +69,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             favorites: HashSet::new(),
-            tile: 112.,
+            tile: GRID_TILE,
+            list_view: false,
             macos_window_controls: cfg!(target_os = "macos"),
             accent: Accent::default(),
             reduce_motion: false,
@@ -86,8 +91,15 @@ enum Page {
     Showcase,
     Settings,
 }
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum InspectorTab {
+    Appearance,
+    Background,
+    Details,
+}
 struct App {
     catalog: Catalog,
+    category_counts: Vec<usize>,
     icon_indices: HashMap<&'static str, usize>,
     logo: TextureHandle,
     prefs: Prefs,
@@ -100,6 +112,8 @@ struct App {
     target: usize,
     target_query: String,
     style: Style,
+    inspector_tab: InspectorTab,
+    preview_background: Color32,
     motion: Motion,
     progress: f32,
     playing: bool,
@@ -332,11 +346,12 @@ fn sidebar_item(
     ui: &mut egui::Ui,
     selected: bool,
     label: &str,
+    count: Option<usize>,
     icon: Option<&TextureHandle>,
     accent: Accent,
 ) -> egui::Response {
     let (rect, mut response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::click());
     let activate = response.clicked()
         || (response.has_focus()
             && ui.input(|input| {
@@ -348,38 +363,56 @@ fn sidebar_item(
     let fill = if selected {
         accent.selection_fill()
     } else if response.hovered() {
-        Color32::from_rgb(34, 35, 41)
+        theme::HOVER
     } else {
         Color32::TRANSPARENT
     };
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
     theme::focus_ring(ui, &response, rect, theme::RADIUS);
-    let text_color = if selected {
-        accent.color()
-    } else {
-        ui.visuals().text_color()
-    };
+    let text_color = ui.visuals().text_color();
     if let Some(icon) = icon {
         let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 16., rect.center().y),
-            Vec2::splat(16.),
+            Pos2::new(rect.left() + 14., rect.center().y),
+            Vec2::splat(15.),
         );
         ui.painter().image(
             icon.id(),
             icon_rect,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-            text_color,
+            if selected { text_color } else { accent.color() },
         );
     }
-    let galley =
+    let badge = count.map(|count| {
+        let ink = if selected {
+            theme::TEXT
+        } else {
+            theme::TEXT_SECONDARY
+        };
         ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(13.), text_color);
+            .layout_no_wrap(count.to_string(), FontId::proportional(12.), ink)
+    });
+    let badge_width = badge.as_ref().map_or(0., |galley| galley.size().x + 8.);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        FontId::proportional(14.),
+        text_color,
+    );
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((rect.width() - 40. - badge_width).max(0.));
+    let galley = ui.painter().layout_job(job);
     ui.painter().galley(
-        Pos2::new(rect.left() + 38., rect.center().y - galley.size().y / 2.),
+        Pos2::new(rect.left() + 29., rect.center().y - galley.size().y / 2.),
         galley,
         text_color,
     );
+    if let Some(badge) = badge {
+        let at = Pos2::new(
+            rect.right() - 9. - badge.size().x,
+            rect.center().y - badge.size().y / 2.,
+        );
+        ui.painter().galley(at, badge, theme::TEXT_SECONDARY);
+    }
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
     });
@@ -500,8 +533,21 @@ impl App {
             .storage
             .and_then(|s| eframe::get_value(s, "night-prefs-v2"))
             .unwrap_or_default();
-        prefs.tile = prefs.tile.clamp(104., 168.);
+        prefs.tile = GRID_ZOOM
+            .into_iter()
+            .map(|scale| scale * GRID_TILE)
+            .min_by(|a, b| (a - prefs.tile).abs().total_cmp(&(b - prefs.tile).abs()))
+            .unwrap_or(GRID_TILE);
         let catalog = Catalog::new();
+        let mut category_counts = vec![0; categories().lines().count().max(1)];
+        for icon in &catalog.icons {
+            for &category in &icon.categories {
+                if let Some(count) = category_counts.get_mut(category) {
+                    *count += 1;
+                }
+            }
+        }
+        category_counts[0] = catalog.icons.len();
         let logo = app_logo(&cc.egui_ctx);
         let icon_indices = catalog
             .icons
@@ -520,6 +566,7 @@ impl App {
         let target = find("bell.slash.fill");
         let mut a = Self {
             catalog,
+            category_counts,
             icon_indices,
             logo,
             prefs,
@@ -532,6 +579,8 @@ impl App {
             target,
             target_query: "bell.slash.fill".into(),
             style: Style::default(),
+            inspector_tab: InspectorTab::Appearance,
+            preview_background: theme::SURFACE,
             motion: Motion::default(),
             progress: 0.,
             playing: false,
@@ -653,12 +702,24 @@ impl App {
         preview(ui.painter(), r, &t);
         self.live.push(t);
     }
+    fn browser_title(&self) -> &'static str {
+        if self.only_favorites {
+            "Favorites"
+        } else if self.category == 0 {
+            "All Symbols"
+        } else {
+            categories()
+                .lines()
+                .nth(self.category)
+                .unwrap_or("All Symbols")
+        }
+    }
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let native = cfg!(target_os = "macos");
         let lights = !native && self.prefs.macos_window_controls;
         // The whole bar drags the window; controls laid over it take priority.
         let (bar, drag) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), 36.),
+            Vec2::new(ui.available_width(), 42.),
             Sense::click_and_drag(),
         );
         if drag.drag_started() {
@@ -674,7 +735,7 @@ impl App {
         // On macOS the system draws its own buttons in this space.
         let mut x = bar.left() + if native { 76. } else { 8. };
         if lights {
-            let area = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(76., 36.));
+            let area = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(76., bar.height()));
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area).layout(layout), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -699,58 +760,39 @@ impl App {
             });
             x += 84.;
         }
-        let logo = Rect::from_center_size(Pos2::new(x + 13., bar.center().y), Vec2::splat(24.));
-        ui.painter().image(
-            self.logo.id(),
-            logo,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-            Color32::WHITE,
-        );
+        let title = match self.page {
+            Page::Library => self.browser_title(),
+            Page::Showcase => "Animation Studio",
+            Page::Settings => "Settings",
+        };
         ui.painter().text(
-            Pos2::new(x + 34., bar.center().y),
-            Align2::LEFT_CENTER,
-            "SFSymbols",
-            FontId::proportional(14.),
+            bar.center(),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::proportional(15.),
             theme::TEXT,
         );
-
-        let library_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
-        let studio_icon = self.symbol_thumb(ui.ctx(), &["play.rectangle.fill", "play.fill"]);
-        let settings_icon = self.symbol_thumb(ui.ctx(), &["gearshape.fill", "gearshape", "gear"]);
-        let tabs = Rect::from_center_size(bar.center(), Vec2::new(96. + 148. + 10., 36.));
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tabs).layout(layout), |ui| {
-            egui::Frame::new()
-                .fill(theme::SUNKEN)
-                .corner_radius(egui::CornerRadius::same(theme::RADIUS_LARGE))
-                .inner_margin(egui::Margin::same(2))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.;
-                    for (page, label, width, icon) in [
-                        (Page::Library, "Library", 96., library_icon.as_ref()),
-                        (
-                            Page::Showcase,
-                            "Animation Studio",
-                            148.,
-                            studio_icon.as_ref(),
-                        ),
-                    ] {
-                        let response = navigation_segment(
-                            ui,
-                            self.page == page,
-                            label,
-                            icon,
-                            width,
-                            self.prefs.accent,
-                        );
-                        if response.clicked() || response.changed() {
-                            self.page = page;
-                        }
-                    }
-                });
-        });
-
-        let end = Rect::from_min_max(Pos2::new(tabs.right(), bar.top()), bar.max);
+        if self.page == Page::Settings {
+            let icon = self.symbol_thumb(ui.ctx(), &["chevron.left"]);
+            let area = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(100., bar.height()));
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area).layout(layout), |ui| {
+                let back =
+                    navigation_segment(ui, false, "Library", icon.as_ref(), 96., self.prefs.accent);
+                if back.clicked() || back.changed() {
+                    self.page = Page::Library;
+                }
+            });
+        } else {
+            let logo = Rect::from_center_size(Pos2::new(x + 11., bar.center().y), Vec2::splat(19.));
+            ui.painter().image(
+                self.logo.id(),
+                logo,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                Color32::WHITE,
+            );
+        }
+        let end = Rect::from_min_max(Pos2::new(bar.right() - 132., bar.top()), bar.max);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(end).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = 2.;
@@ -762,22 +804,6 @@ impl App {
                     egui::ViewportCommand::Maximized(!maximized),
                 );
                 Self::window_control_button(ui, "Minimize", egui::ViewportCommand::Minimized(true));
-                ui.add_space(8.);
-            }
-            let settings = navigation_segment(
-                ui,
-                self.page == Page::Settings,
-                "Settings",
-                settings_icon.as_ref(),
-                96.,
-                self.prefs.accent,
-            );
-            if settings.clicked() || settings.changed() {
-                self.page = if self.page == Page::Settings {
-                    Page::Library
-                } else {
-                    Page::Settings
-                };
             }
         });
     }
@@ -863,15 +889,16 @@ impl App {
         ui.spacing_mut().item_spacing.y = 6.;
         ui.add_space(12.);
         ui.label(
-            RichText::new("Browse")
+            RichText::new("Library")
                 .small()
                 .strong()
                 .color(theme::TEXT_SECONDARY),
         );
         let all_symbols = sidebar_item(
             ui,
-            !self.only_favorites && self.category == 0,
+            self.page == Page::Library && !self.only_favorites && self.category == 0,
             "All Symbols",
+            self.category_counts.first().copied(),
             all_icon.as_ref(),
             self.prefs.accent,
         );
@@ -881,11 +908,11 @@ impl App {
             self.page = Page::Library;
             self.refresh();
         }
-        let favorite_label = format!("Favorites  ·  {}", self.prefs.favorites.len());
         let favorites = sidebar_item(
             ui,
-            self.only_favorites,
-            &favorite_label,
+            self.page == Page::Library && self.only_favorites,
+            "Favorites",
+            Some(self.prefs.favorites.len()),
             favorites_icon.as_ref(),
             self.prefs.accent,
         );
@@ -895,6 +922,12 @@ impl App {
             self.page = Page::Library;
             self.refresh();
         }
+        let quick_categories = ["Multicolor", "Draw", "Variable"];
+        for name in quick_categories {
+            if let Some(category) = categories().lines().position(|item| item == name) {
+                self.sidebar_category(ui, category, name);
+            }
+        }
         ui.add_space(12.);
         ui.label(
             RichText::new("Categories")
@@ -903,26 +936,56 @@ impl App {
                 .color(theme::TEXT_SECONDARY),
         );
         for (i, n) in categories().lines().enumerate().skip(1) {
-            let icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names(n));
-            let selected = !self.only_favorites && self.category == i;
-            let response = sidebar_item(ui, selected, n, icon.as_ref(), self.prefs.accent);
+            if !quick_categories.contains(&n) {
+                self.sidebar_category(ui, i, n);
+            }
+        }
+    }
+    fn sidebar_category(&mut self, ui: &mut egui::Ui, category: usize, name: &str) {
+        let icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names(name));
+        let selected =
+            self.page == Page::Library && !self.only_favorites && self.category == category;
+        let response = sidebar_item(
+            ui,
+            selected,
+            name,
+            self.category_counts.get(category).copied(),
+            icon.as_ref(),
+            self.prefs.accent,
+        );
+        if response.clicked() || response.changed() {
+            self.category = category;
+            self.only_favorites = false;
+            self.page = Page::Library;
+            self.refresh();
+        }
+    }
+    fn sidebar_footer(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 3.;
+        ui.separator();
+        for (page, label, names) in [
+            (
+                Page::Showcase,
+                "Animation Studio",
+                ["play.rectangle", "play.fill"],
+            ),
+            (Page::Settings, "Settings", ["gearshape", "gear"]),
+        ] {
+            let icon = self.symbol_thumb(ui.ctx(), &names);
+            let response = sidebar_item(
+                ui,
+                self.page == page,
+                label,
+                None,
+                icon.as_ref(),
+                self.prefs.accent,
+            );
             if response.clicked() || response.changed() {
-                self.category = i;
-                self.only_favorites = false;
-                self.page = Page::Library;
-                self.refresh();
+                self.page = page;
             }
         }
     }
     fn style_controls(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Rendering").strong());
-        egui::ComboBox::from_label("Mode")
-            .selected_text(format!("{:?}", self.style.mode))
-            .show_ui(ui, |ui| {
-                for m in Mode::ALL {
-                    ui.selectable_value(&mut self.style.mode, m, format!("{m:?}"));
-                }
-            });
         egui::ComboBox::from_label("Weight")
             .selected_text(format!("{:?}", self.style.weight))
             .show_ui(ui, |ui| {
@@ -936,11 +999,6 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Tint");
-            let mut c = rgb(self.style.tint);
-            if ui.color_edit_button_srgba(&mut c).changed() {
-                self.style.tint = c.to_srgba_unmultiplied();
-            }
             ui.label("Palette");
             let mut c = rgb(self.style.accent);
             if ui.color_edit_button_srgba(&mut c).changed() {
@@ -952,14 +1010,95 @@ impl App {
             }
         });
     }
+    fn tint_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Tint");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut tint = rgb(self.style.tint);
+                if ui
+                    .color_edit_button_srgba(&mut tint)
+                    .on_hover_text("Custom tint")
+                    .changed()
+                {
+                    self.style.tint = tint.to_srgba_unmultiplied();
+                }
+            });
+        });
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(2.);
+            ui.spacing_mut().button_padding = Vec2::ZERO;
+            let width = ((ui.available_width() - 18.) / 10.).floor().max(12.);
+            for row in 0..8_u8 {
+                ui.horizontal(|ui| {
+                    for column in 0..10_u8 {
+                        let color = if row == 0 {
+                            if column == 0 {
+                                rgb(Style::default().tint)
+                            } else {
+                                Color32::from_gray(246 - 24 * column)
+                            }
+                        } else {
+                            let hue = (0.55 + f32::from(column) * 0.1).fract();
+                            let tone = f32::from(row - 1) / 6.;
+                            Color32::from(egui::ecolor::Hsva::new(
+                                hue,
+                                0.89 - tone * 0.62,
+                                0.44 + tone * 0.51,
+                                1.,
+                            ))
+                        };
+                        let selected = color == rgb(self.style.tint);
+                        let button = egui::Button::new("")
+                            .fill(color)
+                            .corner_radius(3)
+                            .stroke(if selected {
+                                Stroke::new(2_f32, Color32::WHITE)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .min_size(Vec2::new(width, 17.));
+                        let response = ui.add(button);
+                        let [r, g, b, _] = color.to_array();
+                        let label = format!("Tint #{r:02X}{g:02X}{b:02X}");
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                selected,
+                                label.as_str(),
+                            )
+                        });
+                        if response.clicked() {
+                            self.style.tint = color.to_srgba_unmultiplied();
+                        }
+                    }
+                });
+            }
+        });
+        egui::CollapsingHeader::new("Rendering").show(ui, |ui| self.style_controls(ui));
+    }
+    fn mode_picker(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("browser-mode")
+            .selected_text(format!("{:?}", self.style.mode))
+            .width(116.)
+            .show_ui(ui, |ui| {
+                for m in Mode::ALL {
+                    ui.selectable_value(&mut self.style.mode, m, format!("{m:?}"));
+                }
+            });
+    }
     fn motion_controls(&mut self, ui: &mut egui::Ui) {
+        let mut effect = self.motion.effect;
         egui::ComboBox::from_label("Effect")
             .selected_text(self.motion.effect.label())
             .show_ui(ui, |ui| {
                 for e in Effect::ALL {
-                    ui.selectable_value(&mut self.motion.effect, e, e.label());
+                    ui.selectable_value(&mut effect, e, e.label());
                 }
             });
+        if effect != self.motion.effect {
+            self.motion.set_effect(effect);
+        }
         ui.horizontal_wrapped(|ui| {
             for (l, n) in [
                 (LayerMode::Whole, "Whole"),
@@ -1285,67 +1424,111 @@ impl App {
             }
         });
     }
+    fn inspector_favorite(&mut self, ui: &mut egui::Ui, name: &str) {
+        let (star, color, label) = if self.prefs.favorites.contains(name) {
+            ("★", theme::WARNING, "Remove from favorites")
+        } else {
+            ("☆", theme::TEXT_SECONDARY, "Add to favorites")
+        };
+        let button = egui::Button::new(RichText::new(star).size(17.).color(color))
+            .frame(false)
+            .min_size(Vec2::splat(26.));
+        let response = ui.add(button).on_hover_text(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        if response.clicked() {
+            self.toggle_favorite(self.selected);
+        }
+    }
+
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(14.);
-        let i = &self.catalog.icons[self.selected];
-        let name = i.name;
-        let category = i.category();
-        let since = i.since;
-        let restricted = i.restricted();
-        let favorite = self.prefs.favorites.contains(name);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (star, color, label) = if favorite {
-                    ("★", theme::WARNING, "Remove from favorites")
-                } else {
-                    ("☆", theme::TEXT_SECONDARY, "Add to favorites")
-                };
-                let button = egui::Button::new(RichText::new(star).size(18.).color(color))
-                    .frame(false)
-                    .min_size(Vec2::splat(30.));
-                let response = ui.add(button).on_hover_text(label);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                });
-                if response.clicked() {
-                    self.toggle_favorite(self.selected);
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(name).size(18.).strong()).wrap());
+        let icon = &self.catalog.icons[self.selected];
+        let name = icon.name;
+        let category = icon.category();
+        let since = icon.since;
+        let restricted = icon.restricted();
+        if self.page == Page::Library {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 222.) * 0.5).max(0.));
+                egui::Frame::new()
+                    .fill(theme::CONTROL)
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::splat(2.);
+                            ui.spacing_mut().button_padding = Vec2::new(8., 4.);
+                            for (tab, label) in [
+                                (InspectorTab::Appearance, "Color"),
+                                (InspectorTab::Background, "Background"),
+                                (InspectorTab::Details, "Details"),
+                            ] {
+                                ui.selectable_value(&mut self.inspector_tab, tab, label);
+                            }
+                        });
+                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.inspector_favorite(ui, name);
                 });
             });
-        });
-        ui.label(
-            RichText::new(format!("{category}  ·  {since}"))
-                .size(12.)
-                .color(theme::TEXT_SECONDARY),
-        );
-        if self.page == Page::Library {
             let width = ui.available_width();
-            let side = width.min(240.);
-            let (card, _) = ui.allocate_exact_size(Vec2::new(width, side), Sense::hover());
-            ui.painter()
-                .rect_filled(card, f32::from(theme::RADIUS_LARGE), theme::SUNKEN);
+            let side = width.min(246.);
+            let (slot, _) = ui.allocate_exact_size(Vec2::new(width, side), Sense::hover());
+            let preview_rect = Rect::from_center_size(slot.center(), Vec2::splat(side));
+            ui.painter().rect(
+                preview_rect,
+                egui::CornerRadius::same(theme::RADIUS_LARGE),
+                self.preview_background,
+                Stroke::new(1_f32, theme::SEPARATOR),
+                egui::StrokeKind::Inside,
+            );
             let m = if self.playing || self.progress > 0. {
                 self.motion
             } else {
                 rest()
             };
-            let r = Rect::from_center_size(card.center(), Vec2::splat(side - 24.));
+            let r = Rect::from_center_size(preview_rect.center(), Vec2::splat(side - 50.));
             self.frame(ui, r, self.selected, m, self.progress);
+
+            match self.inspector_tab {
+                InspectorTab::Appearance => card(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    self.tint_controls(ui);
+                }),
+                InspectorTab::Background => card(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    self.background_controls(ui);
+                }),
+                InspectorTab::Details => card(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.strong(name);
+                    ui.weak(format!("{category}  ·  {since}"));
+                    self.symbol_details(ui, name);
+                }),
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.strong(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.inspector_favorite(ui, name);
+                });
+            });
+            ui.weak(format!("{category}  ·  {since}"));
         }
-        let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
-        let svg_icon = self.symbol_thumb(
-            ui.ctx(),
-            &["curlybraces", "chevron.left.forwardslash.chevron.right"],
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.);
-            if action_button(ui, "Copy name", copy_icon.as_ref(), true).clicked() {
+        ui.horizontal(|ui| {
+            ui.add_space(((ui.available_width() - 200.) / 2.).max(0.));
+            let copy_button = |label| {
+                egui::Button::new(RichText::new(label).color(self.prefs.accent.on_color()))
+                    .fill(self.prefs.accent.color())
+                    .min_size(Vec2::new(96., 26.))
+            };
+            if ui.add(copy_button("Copy name")).clicked() {
                 ui.ctx().copy_text(name.into());
                 self.notice = "Symbol name copied".into();
             }
-            if action_button(ui, "Copy SVG", svg_icon.as_ref(), !restricted).clicked() {
+            if ui
+                .add_enabled(!restricted, copy_button("Copy SVG"))
+                .clicked()
+            {
                 let style = self.style;
                 if let Some(g) = self.get_glyph(self.selected) {
                     ui.ctx().copy_text(g.svg(style, 128));
@@ -1361,15 +1544,56 @@ impl App {
         }
         if self.page == Page::Library {
             ui.separator();
-            self.playback_controls(ui);
-            ui.separator();
-            egui::CollapsingHeader::new("Appearance").show(ui, |ui| {
-                self.style_controls(ui);
-            });
-            egui::CollapsingHeader::new("Animation settings").show(ui, |ui| {
+            egui::CollapsingHeader::new("Animation").show(ui, |ui| {
+                self.playback_controls(ui);
                 self.motion_controls(ui);
             });
+        } else {
+            self.symbol_details(ui, name);
         }
+        ui.add_space(12.);
+    }
+    fn background_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (name, color) in [
+                ("Default", theme::SURFACE),
+                ("Slate", Color32::from_rgb(56, 64, 76)),
+                ("Light gray", Color32::from_rgb(205, 212, 220)),
+                ("White", Color32::WHITE),
+                ("Blue", Color32::from_rgb(34, 79, 127)),
+                ("Rose", Color32::from_rgb(108, 56, 74)),
+            ] {
+                let selected = self.preview_background == color;
+                let stroke = if selected {
+                    Stroke::new(2.0_f32, self.prefs.accent.color())
+                } else {
+                    Stroke::new(1.0_f32, theme::SEPARATOR)
+                };
+                let response = ui.add(
+                    egui::Button::new("")
+                        .fill(color)
+                        .stroke(stroke)
+                        .min_size(Vec2::splat(26.)),
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        true,
+                        selected,
+                        name,
+                    )
+                });
+                if response.on_hover_text(name).clicked() {
+                    self.preview_background = color;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgba(&mut self.preview_background);
+            ui.label("Custom background");
+        });
+    }
+    fn symbol_details(&mut self, ui: &mut egui::Ui, name: &str) {
         let variants = self.catalog.variants(name);
         if !variants.is_empty() {
             ui.separator();
@@ -1401,87 +1625,122 @@ impl App {
                     .color(theme::TEXT_SECONDARY),
             );
         }
-        ui.add_space(12.);
     }
     fn library(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(14.);
-        let title = if self.only_favorites {
-            "Favorites"
-        } else if self.category == 0 {
-            "All Symbols"
-        } else {
-            categories()
-                .lines()
-                .nth(self.category)
-                .unwrap_or("All Symbols")
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(24.).strong());
-            ui.label(RichText::new(format!("{}", self.results.len())).color(theme::TEXT_SECONDARY));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().slider_width = 100.;
-                ui.add(egui::Slider::new(&mut self.prefs.tile, 104.0..=168.0).show_value(false))
-                    .on_hover_text("Grid size");
-                ui.label(RichText::new("Size").size(12.).color(theme::TEXT_SECONDARY));
-            });
-        });
-        ui.add_space(2.);
         let search_icon = self.symbol_thumb(ui.ctx(), &["magnifyingglass"]);
         let browse_icon = self.symbol_thumb(ui.ctx(), sidebar_icon_names("All Symbols"));
         let clear_icon = self.symbol_thumb(ui.ctx(), &["xmark.circle.fill", "xmark"]);
         let copy_icon = self.symbol_thumb(ui.ctx(), &["doc.on.doc", "document.on.document"]);
         let studio_icon = self.symbol_thumb(ui.ctx(), &["sparkles", "play.rectangle.fill"]);
+        let grid_icon = self.symbol_thumb(ui.ctx(), &["square.grid.2x2"]);
+        let list_icon = self.symbol_thumb(ui.ctx(), &["list.bullet"]);
+        let prior_layout = (self.prefs.list_view, self.prefs.tile);
         let (changed, cleared) = egui::Frame::new()
-            .fill(Color32::from_rgb(25, 26, 31))
-            .stroke(Stroke::new(1_f32, Color32::from_rgb(48, 50, 57)))
+            .fill(theme::PANE)
             .corner_radius(egui::CornerRadius::same(theme::RADIUS_LARGE))
-            .inner_margin(egui::Margin::symmetric(12, 7))
+            .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if let Some(icon) = search_icon.as_ref() {
-                        ui.add(
-                            egui::Image::new((icon.id(), Vec2::splat(16.)))
-                                .tint(Color32::from_gray(155)),
-                        );
-                    } else {
-                        ui.label(RichText::new("⌕").color(Color32::from_gray(155)));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().interact_size.y = 30.;
+                    self.mode_picker(ui);
+                    if !self.prefs.list_view {
+                        let percent = |size: f32| format!("{:.0}%", 100. * size / GRID_TILE);
+                        egui::ComboBox::from_id_salt("grid-zoom")
+                            .selected_text(percent(self.prefs.tile))
+                            .width(63.)
+                            .show_ui(ui, |ui| {
+                                for scale in GRID_ZOOM {
+                                    let size = GRID_TILE * scale;
+                                    ui.selectable_value(&mut self.prefs.tile, size, percent(size));
+                                }
+                            });
                     }
-                    let clear_width = if self.query.is_empty() { 0. } else { 28. };
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .id(egui::Id::new(SEARCH_ID))
-                            .hint_text("Search symbols")
-                            .min_size(Vec2::new(0., 24.))
-                            .vertical_align(egui::Align::Center)
-                            .desired_width((ui.available_width() - clear_width - 16.).max(140.))
-                            .frame(false),
-                    );
-                    if std::mem::take(&mut self.focus_search) {
-                        edit.request_focus();
-                    }
-                    if edit.lost_focus()
-                        && ui.input(|i| {
-                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown)
-                        })
-                    {
-                        self.reveal_selected = true;
-                        if let Some(&first) = self.results.first() {
-                            self.selected = first;
-                            self.progress = 0.;
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        for (list, label, icon) in [
+                            (false, "Grid view", grid_icon.as_ref()),
+                            (true, "List view", list_icon.as_ref()),
+                        ] {
+                            let button = match icon {
+                                Some(icon) => egui::Button::image((icon.id(), Vec2::splat(14.)))
+                                    .image_tint_follows_text_color(true),
+                                None => egui::Button::new(label),
+                            };
+                            let selected = self.prefs.list_view == list;
+                            let response =
+                                ui.add(button.selected(selected).min_size(Vec2::new(28., 26.)));
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    true,
+                                    selected,
+                                    label,
+                                )
+                            });
+                            if response.on_hover_text(label).clicked() {
+                                self.prefs.list_view = list;
+                            }
                         }
+                    });
+                    ui.separator();
+                    ui.weak(format!("{} symbols", self.results.len()));
+                    let remaining = ui.available_size_before_wrap().x;
+                    let search_width = remaining.clamp(148., 210.);
+                    if remaining > search_width + ui.spacing().item_spacing.x {
+                        ui.add_space(remaining - search_width - ui.spacing().item_spacing.x);
                     }
-                    let clear_button = if let Some(icon) = clear_icon.as_ref() {
-                        egui::Button::image((icon.id(), Vec2::splat(14.)))
-                            .image_tint_follows_text_color(true)
-                            .frame(false)
-                            .min_size(Vec2::splat(24.))
-                    } else {
-                        egui::Button::new("×").frame(false)
-                    };
-                    let cleared = !self.query.is_empty()
-                        && ui.add(clear_button).on_hover_text("Clear search").clicked();
-                    (edit.changed(), cleared)
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(search_width, 30.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            if let Some(icon) = search_icon.as_ref() {
+                                ui.add(
+                                    egui::Image::new((icon.id(), Vec2::splat(16.)))
+                                        .tint(Color32::from_gray(155)),
+                                );
+                            } else {
+                                ui.label(RichText::new("⌕").color(Color32::from_gray(155)));
+                            }
+                            let clear_width = if self.query.is_empty() { 0. } else { 28. };
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut self.query)
+                                    .id(egui::Id::new(SEARCH_ID))
+                                    .hint_text("Search")
+                                    .min_size(Vec2::new(0., 24.))
+                                    .vertical_align(egui::Align::Center)
+                                    .desired_width((search_width - clear_width - 30.).max(85.))
+                                    .frame(true),
+                            );
+                            if std::mem::take(&mut self.focus_search) {
+                                edit.request_focus();
+                            }
+                            if edit.lost_focus()
+                                && ui.input(|i| {
+                                    i.key_pressed(egui::Key::Enter)
+                                        || i.key_pressed(egui::Key::ArrowDown)
+                                })
+                            {
+                                self.reveal_selected = true;
+                                if let Some(&first) = self.results.first() {
+                                    self.selected = first;
+                                    self.progress = 0.;
+                                }
+                            }
+                            let clear_button = if let Some(icon) = clear_icon.as_ref() {
+                                egui::Button::image((icon.id(), Vec2::splat(14.)))
+                                    .image_tint_follows_text_color(true)
+                                    .frame(false)
+                                    .min_size(Vec2::splat(24.))
+                            } else {
+                                egui::Button::new("×").frame(false)
+                            };
+                            let cleared = !self.query.is_empty()
+                                && ui.add(clear_button).on_hover_text("Clear search").clicked();
+                            (edit.changed(), cleared)
+                        },
+                    )
+                    .inner
                 })
             })
             .inner
@@ -1489,8 +1748,14 @@ impl App {
         if cleared {
             self.query.clear();
         }
-        if changed || cleared {
+        let search_changed = changed || cleared;
+        if search_changed {
             self.refresh();
+            self.reveal_selected = false;
+        }
+        let layout_changed = prior_layout != (self.prefs.list_view, self.prefs.tile);
+        if layout_changed {
+            self.reveal_selected = true;
         }
         ui.add_space(4.);
         if self.results.is_empty() {
@@ -1531,17 +1796,25 @@ impl App {
         }
         let width = ui.available_width();
         let gap = ui.spacing().item_spacing.x;
-        let columns = ((width + gap) / (self.prefs.tile + gap)).floor().max(1.) as usize;
+        let list_view = self.prefs.list_view;
+        let columns = if list_view {
+            1
+        } else {
+            ((width + gap) / (self.prefs.tile + gap)).floor().max(1.) as usize
+        };
         let w = ((width - gap * (columns - 1) as f32) / columns as f32).max(60.);
-        let h = self.prefs.tile;
+        let h = if list_view { 48. } else { self.prefs.tile };
         let results = self.results.clone();
         self.grid_columns = columns;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if layout_changed || search_changed {
+            area = area.vertical_scroll_offset(0.);
+        }
         if std::mem::take(&mut self.reveal_selected) {
             if let Some(index) = results.iter().position(|&id| id == self.selected) {
                 let step = h + ui.spacing().item_spacing.y;
                 let top = (index / columns) as f32 * step;
-                if top < self.grid_offset {
+                if layout_changed || top < self.grid_offset {
                     area = area.vertical_scroll_offset(top);
                 } else if top + h > self.grid_offset + self.grid_height {
                     area = area.vertical_scroll_offset(top + h - self.grid_height);
@@ -1561,17 +1834,22 @@ impl App {
                         } else {
                             theme::FAINT
                         };
-                        let radius = egui::CornerRadius::same(theme::RADIUS_LARGE);
-                        ui.painter().rect_filled(r, radius, color);
+                        let tile = if list_view {
+                            r
+                        } else {
+                            Rect::from_min_max(r.min, Pos2::new(r.right(), r.bottom() - 24.))
+                        };
+                        let radius = egui::CornerRadius::same(10);
+                        ui.painter().rect_filled(tile, radius, color);
                         if selected {
                             ui.painter().rect_stroke(
-                                r,
+                                tile,
                                 radius,
                                 ui.visuals().selection.stroke,
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        theme::focus_ring(ui, &response, r, theme::RADIUS_LARGE);
+                        theme::focus_ring(ui, &response, tile, 10);
                         let name = self.catalog.icons[id].name;
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
@@ -1581,11 +1859,17 @@ impl App {
                                 name,
                             )
                         });
-                        let side = (h - 36.).min(w - 20.);
-                        let icon_rect = Rect::from_center_size(
-                            Pos2::new(r.center().x, r.top() + side / 2. + 10.),
-                            Vec2::splat(side),
-                        );
+                        let side = if list_view {
+                            30.
+                        } else {
+                            (tile.height() - 31.).min(w - 20.)
+                        };
+                        let icon_center = if list_view {
+                            Pos2::new(r.left() + 29., r.center().y)
+                        } else {
+                            tile.center()
+                        };
+                        let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(side));
                         if selected && (self.playing || self.progress > 0.) {
                             self.frame(ui, icon_rect, id, self.motion, self.progress);
                         } else if let Some(t) = self.thumb(ui.ctx(), id) {
@@ -1599,19 +1883,22 @@ impl App {
                         };
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             name.to_string(),
-                            FontId::proportional(11.5),
+                            FontId::proportional(12.5),
                             ink,
                         );
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(w - 16.);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(
+                            w - if list_view { 86. } else { 16. },
+                        );
                         let galley = ui.painter().layout_job(job);
-                        ui.painter().galley(
+                        let label_pos = if list_view {
+                            Pos2::new(r.left() + 56., r.center().y - galley.size().y / 2.)
+                        } else {
                             Pos2::new(
                                 r.center().x - galley.size().x / 2.,
-                                r.bottom() - 9. - galley.size().y,
-                            ),
-                            galley,
-                            ink,
-                        );
+                                tile.bottom() + (24. - galley.size().y) * 0.5,
+                            )
+                        };
+                        ui.painter().galley(label_pos, galley, ink);
                         if self.prefs.favorites.contains(name) {
                             ui.painter().text(
                                 r.right_top() + Vec2::new(-7., 5.),
@@ -1786,8 +2073,11 @@ impl App {
                 let width = ui.available_width();
                 let height = (ui.ctx().screen_rect().height() * 0.38).clamp(200., 340.);
                 let (card, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                ui.painter()
-                    .rect_filled(card, f32::from(theme::RADIUS_LARGE), theme::SUNKEN);
+                ui.painter().rect_filled(
+                    card,
+                    f32::from(theme::RADIUS_LARGE),
+                    self.preview_background,
+                );
                 let motion = if self.playing || self.progress > 0. {
                     self.motion
                 } else {
@@ -1824,7 +2114,7 @@ impl App {
                         };
                         let chip = egui::Button::new(effect.label()).fill(fill);
                         if ui.add_sized([132., 32.], chip).clicked() {
-                            self.motion.effect = effect;
+                            self.motion.set_effect(effect);
                             self.progress = 0.;
                             self.playing = true;
                             self.last = Instant::now();
@@ -1853,10 +2143,10 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "windows")]
         if !self.native_window_styled {
-            round_native_window(frame);
+            round_native_window(_frame);
             self.native_window_styled = true;
         }
         self.live.clear();
@@ -1868,11 +2158,15 @@ impl eframe::App for App {
         self.shortcuts(ctx);
         self.expire_notice(ctx);
         let now = Instant::now();
-        let dt = (now - self.last).as_secs_f32().min(0.1);
+        let dt = (now - self.last).as_secs_f32();
         self.last = now;
         if self.playing {
-            let count = self.get_glyph(self.selected).map(|g| g.groups).unwrap_or(1);
-            self.progress += dt / self.motion.duration(count);
+            let motion = self.motion;
+            let duration = self.get_glyph(self.selected).map_or_else(
+                || motion.duration(1),
+                |glyph| glyph.animation_duration(motion),
+            );
+            self.progress += dt / duration;
             if self.progress >= 1. {
                 if self.repeat {
                     self.progress = self.progress.fract();
@@ -1885,22 +2179,37 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BACKGROUND)
-                    .inner_margin(egui::Margin::symmetric(8, 8)),
+                    .fill(theme::CHROME)
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
             )
             .show(ctx, |ui| {
                 self.toolbar(ui);
             });
         if self.page != Page::Settings {
-            egui::SidePanel::left("sidebar")
-                .default_width(188.)
-                .min_width(140.)
+            egui::SidePanel::left("catalog-sidebar")
+                .default_width(228.)
+                .width_range(184. ..=270.)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANE)
+                        .inner_margin(egui::Margin::symmetric(8, 6)),
+                )
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui));
+                    let height = (ui.available_height() - 74.).max(0.);
+                    egui::ScrollArea::vertical()
+                        .max_height(height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.sidebar(ui));
+                    self.sidebar_footer(ui);
                 });
-            egui::SidePanel::right("inspector")
-                .default_width(290.)
-                .min_width(250.)
+            egui::SidePanel::right("catalog-inspector")
+                .default_width(300.)
+                .width_range(256. ..=360.)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANE)
+                        .inner_margin(egui::Margin::symmetric(10, 8)),
+                )
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("inspector-scroll-v2")
@@ -1924,7 +2233,7 @@ impl eframe::App for App {
 }
 pub fn run() -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1280., 720.])
+        .with_inner_size(WINDOW_SIZE)
         .with_min_inner_size([900., 580.])
         .with_icon(app_icon())
         // Keep the old storage identity so favorites survive the rename.
@@ -1944,7 +2253,7 @@ pub fn run() -> eframe::Result<()> {
             centered: true,
             persist_window: false,
             window_builder: Some(Box::new(|mut viewport| {
-                let desired = Vec2::new(1280., 720.);
+                let desired = Vec2::from(WINDOW_SIZE);
                 if let (Some(position), Some(previous)) = (viewport.position, viewport.inner_size) {
                     viewport.position = Some(position + (previous - desired) / 2.);
                 }

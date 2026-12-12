@@ -10,7 +10,7 @@ mod theme;
 mod update;
 use night_icons::{Catalog, Style};
 
-pub const BUILD_NUMBER: u32 = 1;
+pub const BUILD_NUMBER: u32 = 2;
 pub const RELEASE_CHANNEL: &str = "Stable";
 
 /// A GUI-subsystem program has to join its parent's console to print to it.

@@ -35,7 +35,7 @@ sfsymbols --svg heart.fill
 sfsymbols --mcp
 ```
 
-See [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) for installers and releases.
+Installers are available on the [GitHub Releases page](https://github.com/syrrnight/SFSymbols/releases).
 
 ## MCP
 

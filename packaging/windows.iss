@@ -1,8 +1,8 @@
 ; One installer for x64 and ARM64. Installs per user, so no administrator prompt.
 #ifndef Version
-  #define Version "1.0.0"
+  #define Version "1.1.0"
 #endif
-#define Build "1"
+#define Build "2"
 
 [Setup]
 AppId={{6F1C2B7E-3A4D-4E8B-9C21-5D7A9E0B4F63}

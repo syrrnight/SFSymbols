@@ -211,6 +211,29 @@ impl Catalog {
         }
         let medium = contours(&geo, style.weight);
         let medium_bounds = bounds(&medium)?;
+        let draw_seconds = if layers.iter().any(|layer| layer.ties.len() >= 2) {
+            let regular = if style.weight == Weight::Regular {
+                medium
+            } else {
+                contours(&geo, Weight::Regular)
+            };
+            let lengths: Vec<_> = regular
+                .iter()
+                .map(|contour| outline_length(contour))
+                .collect();
+            layers
+                .iter()
+                .map(|layer| {
+                    (layer.ties.len() >= 2).then(|| {
+                        let perimeter: f32 =
+                            layer.contours.iter().filter_map(|&i| lengths.get(i)).sum();
+                        stroke_draw_seconds(perimeter * (50.0 / 2048.0))
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if let Some((b, o)) = match style.scale {
             Scale::Small => icon.small,
             Scale::Medium => None,
@@ -251,6 +274,7 @@ impl Catalog {
             rotation,
             anchors,
             groups: groups.len().max(1),
+            draw_seconds,
             restricted: icon.restricted(),
         })
     }
@@ -471,6 +495,54 @@ fn bounds(p: &[Vec<Cmd>]) -> Option<[f32; 4]> {
     let b = path.compute_tight_bounds()?;
     Some([b.left(), b.top(), b.right(), b.bottom()])
 }
+fn outline_length(contour: &[Cmd]) -> f32 {
+    let mut point = [0.0_f32; 2];
+    let mut length = 0.0;
+    let distance = |[x, y]: [f32; 2], [a, b]: [f32; 2]| (x - a).hypot(y - b);
+    for cmd in contour {
+        match *cmd {
+            Cmd::M(x, y) => point = [x, y],
+            Cmd::L(x, y) => {
+                length += distance(point, [x, y]);
+                point = [x, y];
+            }
+            Cmd::C(x1, y1, x2, y2, x, y) => {
+                let mut previous = point;
+                for step in 1..=8 {
+                    let t = step as f32 / 8.0;
+                    let u = 1.0 - t;
+                    let sample = |start, a, b, end| {
+                        u.powi(3) * start + 3.0 * u * t * (u * a + t * b) + t.powi(3) * end
+                    };
+                    let next = [sample(point[0], x1, x2, x), sample(point[1], y1, y2, y)];
+                    length += distance(previous, next);
+                    previous = next;
+                }
+                point = [x, y];
+            }
+            Cmd::Z => {}
+        }
+    }
+    length
+}
+
+// Jetpack_SF_Symbols derives the draw duration from the stroke length at 100 pt.
+fn stroke_draw_seconds(length: f32) -> f32 {
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    let normalized_length = length / 581.79;
+    for _ in 0..30 {
+        let mid = (low + high) * 0.5;
+        let predicted = 0.7 * mid.powi(3) - 0.27 * mid.powi(2) + 0.57 * mid;
+        if predicted < normalized_length {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    let u = (low + high) * 0.5;
+    let progress = 0.81 * u + 0.96 * u.powi(2) - 0.77 * u.powi(3);
+    (8.0 + 52.0 * progress) / 60.0
+}
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub contours: Vec<usize>,
@@ -540,6 +612,7 @@ pub struct Glyph {
     pub rotation: u8,
     pub anchors: Vec<[f32; 2]>,
     pub groups: usize,
+    draw_seconds: Vec<Option<f32>>,
     pub restricted: bool,
 }
 fn color(l: &Layer, s: Style) -> Option<[u8; 4]> {
@@ -676,6 +749,99 @@ fn clip_reveal(pix: &mut Pixmap, ties: &[[f32; 2]], progress: f32, b: [f32; 4], 
     }
 }
 impl Glyph {
+    fn motion_base_seconds(&self, effect: Effect) -> f32 {
+        if effect != Effect::Variable {
+            return effect.duration();
+        }
+        let tagged = self
+            .layers
+            .iter()
+            .filter(|layer| layer.flags & (64 | 128) != 0)
+            .count();
+        let count = if tagged > 0 {
+            tagged
+        } else {
+            self.layers
+                .iter()
+                .filter(|layer| layer.hierarchy >= 0 && !layer.erase)
+                .count()
+        };
+        (count.max(1) as f32 + 1.0) * motion::VARIABLE_SLOT
+    }
+
+    fn draw_timing(&self, motion: Motion) -> Option<(f32, Vec<(f32, f32)>)> {
+        if !matches!(
+            motion.effect,
+            Effect::DrawOn | Effect::DrawOff | Effect::VariableDraw
+        ) {
+            return None;
+        }
+        let fallback = if motion.effect == Effect::DrawOff {
+            Effect::Disappear
+        } else {
+            Effect::Appear
+        }
+        .duration();
+        let mut layers: Vec<_> = self
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                (
+                    0.0,
+                    self.draw_seconds
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(fallback),
+                )
+            })
+            .collect();
+        let sequential = motion.effective_layers() == LayerMode::Sequential;
+        let longest = layers.iter().map(|layer| layer.1).fold(0.25_f32, f32::max);
+        if !sequential {
+            return Some((longest, layers));
+        }
+        let group_count = self.groups.max(1);
+        let mut groups = vec![0.0_f32; group_count];
+        let group_index = |group: usize| {
+            let group = group.min(group_count - 1);
+            if motion.reverse_order {
+                group_count - 1 - group
+            } else {
+                group
+            }
+        };
+        for (layer, window) in self.layers.iter().zip(&layers) {
+            let group = &mut groups[group_index(layer.group)];
+            *group = group.max(window.1);
+        }
+        let mut total = 0.0;
+        let mut last_group_end = 0.0_f32;
+        for group in &mut groups {
+            let start = total;
+            last_group_end = last_group_end.max(start + *group);
+            total += if motion.uses_default_delay() {
+                *group
+            } else {
+                longest * motion.delay.clamp(0.0, 0.75)
+            };
+            *group = start;
+        }
+        for (layer, window) in self.layers.iter().zip(&mut layers) {
+            window.0 = groups[group_index(layer.group)];
+        }
+        Some((last_group_end.max(fallback), layers))
+    }
+
+    pub fn animation_duration(&self, motion: Motion) -> f32 {
+        if let Some((seconds, _)) = self.draw_timing(motion) {
+            seconds / motion.speed.clamp(0.1, 4.0)
+        } else {
+            motion.duration_with_base(self.groups, self.motion_base_seconds(motion.effect))
+        }
+    }
+
     fn layer_path(&self, l: &Layer) -> Option<Path> {
         path(
             l.contours
@@ -713,11 +879,22 @@ impl Glyph {
             );
             return Some(pix.data().to_vec());
         }
-        for l in &self.layers {
+        let seconds = self.motion_base_seconds(motion.effect);
+        let draw_timing = self.draw_timing(motion);
+        for (index, l) in self.layers.iter().enumerate() {
             let Some(p) = self.layer_path(l) else {
                 continue;
             };
-            let mut f = motion.layer_frame(progress, l.group, self.groups);
+            let mut f = motion.layer_frame_with_base(progress, l.group, self.groups, seconds);
+            if let Some((total, layers)) = &draw_timing {
+                let (start, duration) = layers[index];
+                let phase = ((progress.clamp(0.0, 1.0) * total - start) / duration).clamp(0.0, 1.0);
+                f.reveal = if motion.effect == Effect::DrawOff {
+                    1.0 - phase
+                } else {
+                    phase
+                };
+            }
             if independent
                 && matches!(motion.effect, Effect::Rotate | Effect::LayerRotate)
                 && self.layers.iter().any(|l| l.flags & 8 != 0)
@@ -926,5 +1103,28 @@ mod tests {
                     .is_some());
             }
         }
+    }
+    #[test]
+    fn compose_draw_timing_uses_stroke_length_and_separate_group_windows() {
+        assert!((stroke_draw_seconds(0.0) - 8.0 / 60.0).abs() < 0.0001);
+        assert!((stroke_draw_seconds(581.79) - 1.0).abs() < 0.0001);
+        let catalog = Catalog::new();
+        let mut glyph = catalog
+            .glyph(catalog.find("bell.badge.fill").unwrap(), Style::default())
+            .unwrap();
+        glyph.draw_seconds = glyph
+            .layers
+            .iter()
+            .map(|layer| Some(if layer.group == 0 { 0.3 } else { 0.45 }))
+            .collect();
+        let mut motion = Motion::default();
+        motion.set_effect(Effect::DrawOn);
+        assert!((glyph.animation_duration(motion) - 0.45).abs() < 0.0001);
+        motion.layers = LayerMode::Sequential;
+        let (seconds, windows) = glyph.draw_timing(motion).unwrap();
+        assert!((seconds - 0.75).abs() < 0.0001);
+        assert!(glyph.layers.iter().zip(windows).all(|(layer, (start, _))| {
+            (start - if layer.group == 0 { 0.0 } else { 0.3 }).abs() < 0.0001
+        }));
     }
 }

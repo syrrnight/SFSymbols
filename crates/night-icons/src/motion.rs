@@ -2,6 +2,10 @@
 
 use std::f32::consts::{PI, TAU};
 
+pub(crate) const VARIABLE_SLOT: f32 = 0.3333;
+const BOUNCE_SECONDS: f32 = 0.21667 + 0.21667 + 0.26667;
+const WIGGLE_SECONDS: f32 = 5.0 * 0.167;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     None,
@@ -46,14 +50,42 @@ impl Effect {
         Self::VariableDraw,
         Self::MagicReplace,
     ];
+    // 1× timing reference: cosmictaserdev-creator/Jetpack_SF_Symbols,
+    // SfSymbolEffect.kt at f2d22ed50937183de95b6e356e30ed2841e136ad.
     pub fn duration(self) -> f32 {
         match self {
-            Self::Rotate | Self::LayerRotate | Self::Variable => 1.6,
-            Self::Breathe => 2.4,
-            Self::DrawOn | Self::DrawOff => 1.4,
-            Self::SpringBounce | Self::LayerBounce => 1.3,
-            _ => 1.0,
+            Self::None => 1.0,
+            Self::Appear | Self::DrawOn | Self::DrawOff | Self::VariableDraw => 0.25,
+            Self::Disappear => 0.1667,
+            Self::Bounce | Self::LayerBounce | Self::SpringBounce => BOUNCE_SECONDS,
+            Self::Pulse | Self::Rotate | Self::LayerRotate => 2.0,
+            Self::Variable => 2.0 * VARIABLE_SLOT,
+            Self::Scale => 1.0,
+            Self::Wiggle | Self::Shake => WIGGLE_SECONDS,
+            Self::Breathe => 3.0,
+            Self::Replace | Self::MagicReplace => 0.5,
         }
+    }
+    fn default_delay(self) -> f32 {
+        let seconds = match self {
+            Self::Appear
+            | Self::Bounce
+            | Self::LayerBounce
+            | Self::SpringBounce
+            | Self::Pulse
+            | Self::Rotate
+            | Self::LayerRotate => 0.05,
+            Self::Disappear => 0.0333,
+            Self::Variable => VARIABLE_SLOT,
+            Self::Scale
+            | Self::Wiggle
+            | Self::Shake
+            | Self::Breathe
+            | Self::Replace
+            | Self::MagicReplace => 0.0,
+            _ => return 0.15,
+        };
+        seconds / self.duration()
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -111,7 +143,7 @@ impl Default for Motion {
             direction: Direction::Up,
             speed: 1.0,
             intensity: 1.0,
-            delay: 0.15,
+            delay: Effect::SpringBounce.default_delay(),
             reverse_order: false,
             // Off, so Bounce is a single hop and differs from Spring bounce, which is always springy.
             spring: false,
@@ -184,7 +216,11 @@ fn curve(effect: Effect, progress: f32, motion: Motion) -> Frame {
         }
         Effect::Pulse => f.alpha = 1.0 - (0.65 * w * i).min(1.0),
         Effect::Variable => f.secondary_alpha = 1.0 - (0.85 * w * i).min(1.0),
-        Effect::Scale => f.scale = 1.0 + 0.22 * w * i,
+        Effect::Scale => {
+            // Each half of the existing scale curve takes 250 ms, with a 500 ms hold at the peak.
+            let phase = t.min(0.25) + (t - 0.75).max(0.0);
+            f.scale = 1.0 + 0.22 * (phase * TAU).sin().max(0.0) * i;
+        }
         Effect::Wiggle => f.angle = (t * TAU * 3.0).sin() * 0.24 * w * i * sign,
         Effect::Rotate | Effect::LayerRotate => f.angle = t * TAU * i * sign,
         Effect::Breathe => f.scale = 1.0 + 0.12 * w * i,
@@ -224,6 +260,15 @@ pub fn sample(effect: Effect, progress: f32) -> Frame {
 }
 
 impl Motion {
+    pub fn set_effect(&mut self, effect: Effect) {
+        if self.uses_default_delay() {
+            self.delay = effect.default_delay();
+        }
+        self.effect = effect;
+    }
+    pub(crate) fn uses_default_delay(self) -> bool {
+        self.delay == self.effect.default_delay()
+    }
     pub fn effective_layers(self) -> LayerMode {
         match (self.effect, self.layers) {
             (Effect::LayerBounce, LayerMode::Whole) => LayerMode::Sequential,
@@ -231,33 +276,77 @@ impl Motion {
             (_, mode) => mode,
         }
     }
-    fn span(self, count: usize) -> f32 {
-        if self.effective_layers() == LayerMode::Sequential {
-            1.0 + self.delay.clamp(0.0, 0.75) * count.saturating_sub(1) as f32
-        } else {
-            1.0
+    fn timeline(self, count: usize, seconds: f32) -> (f32, f32) {
+        if self.effective_layers() != LayerMode::Sequential {
+            return (seconds, 0.0);
         }
+        let gaps = count.saturating_sub(1) as f32;
+        if !self.uses_default_delay() {
+            let gap = seconds * self.delay.clamp(0.0, 0.75);
+            return (seconds + gaps * gap, gap);
+        }
+        let groups = count.max(1) as f32;
+        let gap = match self.effect {
+            Effect::Appear | Effect::Bounce | Effect::LayerBounce | Effect::SpringBounce => {
+                0.05_f32.min(0.15 / groups)
+            }
+            Effect::Disappear => 0.0333_f32.min(0.1 / groups),
+            Effect::Rotate | Effect::LayerRotate => 0.05_f32.min(0.2 / (groups + 1.0)),
+            Effect::Variable => VARIABLE_SLOT.min(seconds / (groups + 1.0)),
+            _ => self.delay * self.effect.duration(),
+        };
+        (seconds, gap)
     }
     pub fn duration(self, count: usize) -> f32 {
-        self.effect.duration() * self.span(count) / self.speed.clamp(0.1, 4.0)
+        self.duration_with_base(count, self.base_duration(count))
+    }
+    pub(crate) fn duration_with_base(self, count: usize, seconds: f32) -> f32 {
+        self.timeline(count, seconds).0 / self.speed.clamp(0.1, 4.0)
+    }
+    fn base_duration(self, count: usize) -> f32 {
+        if self.effect == Effect::Variable {
+            (count.max(1) as f32 + 1.0) * VARIABLE_SLOT
+        } else {
+            self.effect.duration()
+        }
     }
     pub fn layer_progress(self, progress: f32, index: usize, count: usize) -> f32 {
+        self.layer_progress_with_base(progress, index, count, self.base_duration(count))
+    }
+    fn layer_progress_with_base(
+        self,
+        progress: f32,
+        index: usize,
+        count: usize,
+        seconds: f32,
+    ) -> f32 {
         let index = if self.reverse_order {
             count.saturating_sub(1).saturating_sub(index)
         } else {
             index
         };
-        let offset = if self.effective_layers() == LayerMode::Sequential {
-            index as f32 * self.delay.clamp(0.0, 0.75)
+        let (total, gap) = self.timeline(count, seconds);
+        let offset = index as f32 * gap;
+        let active = if self.uses_default_delay() && self.effect != Effect::Pulse {
+            seconds - offset
         } else {
-            0.0
+            seconds
         };
-        (progress.clamp(0.0, 1.0) * self.span(count) - offset).clamp(0.0, 1.0)
+        ((progress.clamp(0.0, 1.0) * total - offset) / active.max(f32::EPSILON)).clamp(0.0, 1.0)
     }
     pub fn layer_frame(self, progress: f32, index: usize, count: usize) -> Frame {
+        self.layer_frame_with_base(progress, index, count, self.base_duration(count))
+    }
+    pub(crate) fn layer_frame_with_base(
+        self,
+        progress: f32,
+        index: usize,
+        count: usize,
+        seconds: f32,
+    ) -> Frame {
         let mut f = curve(
             self.effect,
-            self.layer_progress(progress, index, count),
+            self.layer_progress_with_base(progress, index, count, seconds),
             self,
         );
         if self.effect == Effect::Variable && self.effective_layers() != LayerMode::Whole {
@@ -314,5 +403,31 @@ mod tests {
         };
         assert_eq!(m.layer_progress(0.2, 1, 2), 0.0);
         assert!(m.layer_progress(0.2, 0, 2) > 0.0);
+    }
+    #[test]
+    fn compose_bounce_staggers_inside_the_reference_duration() {
+        let mut m = Motion {
+            layers: LayerMode::Sequential,
+            ..Motion::default()
+        };
+        m.set_effect(Effect::Bounce);
+        let seconds = m.duration(6);
+        assert!((seconds - 0.70001).abs() < 0.00001);
+        assert_eq!(m.layer_progress(0.024 / seconds, 1, 6), 0.0);
+        assert!(m.layer_progress(0.026 / seconds, 1, 6) > 0.0);
+        assert_eq!(m.layer_progress(1.0, 5, 6), 1.0);
+        m.delay = 0.5;
+        m.set_effect(Effect::Pulse);
+        assert_eq!(m.delay, 0.5);
+        assert_eq!(m.duration(2), 3.0);
+    }
+
+    #[test]
+    fn compose_scale_holds_the_existing_peak_for_half_a_second() {
+        let effect = Effect::Scale;
+        assert_eq!(effect.duration(), 1.0);
+        assert_eq!(sample(effect, 0.25).scale, sample(effect, 0.75).scale);
+        assert!(sample(effect, 0.125).scale < sample(effect, 0.25).scale);
+        assert_eq!(sample(effect, 1.0).scale, 1.0);
     }
 }

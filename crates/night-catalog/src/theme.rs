@@ -1,15 +1,17 @@
 //! Design tokens and the shared egui style. Colors, radii and motion live here.
 use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, StrokeKind, Vec2};
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(17, 18, 22);
-pub const SUNKEN: Color32 = Color32::from_rgb(12, 13, 16);
-pub const FAINT: Color32 = Color32::from_rgb(22, 23, 28);
-pub const SURFACE: Color32 = Color32::from_rgb(27, 28, 33);
-pub const CONTROL: Color32 = Color32::from_rgb(31, 32, 38);
-pub const HOVER: Color32 = Color32::from_rgb(40, 42, 49);
-pub const SEPARATOR: Color32 = Color32::from_rgb(48, 50, 57);
-pub const TEXT: Color32 = Color32::from_rgb(232, 232, 238);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(152, 153, 162);
+pub const BACKGROUND: Color32 = Color32::from_rgb(26, 27, 29);
+pub const CHROME: Color32 = Color32::from_rgb(32, 33, 35);
+pub const PANE: Color32 = Color32::from_rgb(20, 21, 23);
+pub const SUNKEN: Color32 = Color32::from_rgb(18, 19, 21);
+pub const FAINT: Color32 = Color32::from_rgb(36, 37, 40);
+pub const SURFACE: Color32 = Color32::from_rgb(31, 32, 34);
+pub const CONTROL: Color32 = Color32::from_rgb(44, 45, 48);
+pub const HOVER: Color32 = Color32::from_rgb(51, 52, 56);
+pub const SEPARATOR: Color32 = Color32::from_rgb(59, 60, 63);
+pub const TEXT: Color32 = Color32::from_rgb(234, 234, 236);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(165, 166, 171);
 pub const WARNING: Color32 = Color32::from_rgb(255, 159, 10);
 pub const DANGER: Color32 = Color32::from_rgb(190, 34, 44);
 
@@ -30,8 +32,8 @@ pub fn apply(
     reduce_motion: bool,
 ) {
     let mut s = (*ctx.style()).clone();
-    s.spacing.item_spacing = Vec2::new(10., 10.);
-    s.spacing.button_padding = Vec2::new(12., 7.);
+    s.spacing.item_spacing = Vec2::new(8., 8.);
+    s.spacing.button_padding = Vec2::new(10., 5.);
     s.animation_time = if reduce_motion { 0. } else { MOTION };
     s.visuals = egui::Visuals::dark();
     let v = &mut s.visuals;
