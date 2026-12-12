@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="crates/night-catalog/assets/app-icon.png" width="112" height="112" alt="SFSymbols app icon">
+</p>
+
 # SFSymbols
 
 **By night**
